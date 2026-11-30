@@ -17,6 +17,7 @@ import {
 import { StatusBadge, YomiRankBadge } from '@/components/StatusBadge'
 import { ProposalSection } from '@/components/ProposalSection'
 import { LineLinkSection } from '@/components/LineLinkSection'
+import { LineChatTab, filterLineHistory } from '@/components/LineChatTab'
 import { cn, calcAge, normalizeBirthDate } from '@/lib/utils'
 import { buildLeadTime, isFirstInterviewHeld } from '@/lib/leadTime'
 
@@ -1013,7 +1014,7 @@ export function CustomerDetailClient({ customerId }: { customerId: string }) {
   const [meetings, setMeetings] = useState<Meeting[]>([])
   const [history, setHistory] = useState<History[]>([])
   const [proposals, setProposals] = useState<JobProposalWithJob[]>([])
-  const [tab, setTab] = useState<'all' | 'history' | 'tasks' | 'meetings' | 'proposals'>('all')
+  const [tab, setTab] = useState<'all' | 'history' | 'tasks' | 'meetings' | 'proposals' | 'line'>('all')
   const [loading, setLoading] = useState(true)
   const [showStatusModal, setShowStatusModal] = useState(false)
   const [showHistoryModal, setShowHistoryModal] = useState(false)
@@ -1276,6 +1277,7 @@ export function CustomerDetailClient({ customerId }: { customerId: string }) {
               { key: 'tasks', label: 'タスク', count: tasks.length },
               { key: 'meetings', label: '面談', count: meetings.length },
               { key: 'proposals', label: '提案求人', count: proposals.length },
+              { key: 'line', label: 'LINE', count: filterLineHistory(history).length },
             ] as const).map(({ key, label, count }) => (
               <button key={key} onClick={() => setTab(key)}
                 className={cn('px-4 py-3 text-sm font-medium border-b-2 transition-colors',
@@ -1317,6 +1319,9 @@ export function CustomerDetailClient({ customerId }: { customerId: string }) {
                 </div>
               )
             )}
+
+            {/* LINEタブ */}
+            {tab === 'line' && <LineChatTab customer={customer} history={history} />}
 
             {/* 活動履歴タブ */}
             {tab === 'history' && (

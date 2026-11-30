@@ -246,6 +246,8 @@ export async function ensureSchema() {
       CONSTRAINT "LineContact_pkey" PRIMARY KEY ("lineUserId")
     )
   `
+  await prisma.$executeRaw`ALTER TABLE "LineContact" ADD COLUMN IF NOT EXISTS "promptedAt" TIMESTAMP(3)`
+  await prisma.$executeRaw`ALTER TABLE "LineContact" ADD COLUMN IF NOT EXISTS "promptCount" INTEGER NOT NULL DEFAULT 0`
   await prisma.$executeRaw`CREATE UNIQUE INDEX IF NOT EXISTS "LineContact_customerId_key" ON "LineContact"("customerId")`
   await prisma.$executeRaw`CREATE INDEX IF NOT EXISTS "LineContact_status_idx" ON "LineContact"("status")`
   await prisma.$executeRaw`
