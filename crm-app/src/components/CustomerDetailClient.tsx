@@ -106,6 +106,8 @@ function historyIcon(type: string | null | undefined) {
   if (type.includes('電話')) return '📞'
   if (type.includes('メール')) return '📧'
   if (type.includes('面談')) return '🤝'
+  if (type.includes('LINE')) return '💬'
+  if (type.includes('ステータス')) return '🔄'
   return '📝'
 }
 

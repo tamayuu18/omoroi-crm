@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { normalizeCa } from '@/lib/ca'
 import { markInterviewHeld } from '@/lib/db'
+import { applyPhaseFromText } from '@/lib/phaseInference'
 import { listNottaDocs, exportDocText } from '@/lib/googleDrive'
 import {
   generateMinutes,
@@ -372,6 +373,10 @@ export async function GET(req: NextRequest) {
       // 議事録が付いた＝面談は実施済み。まだ実施前のステータスなら進める
       await markInterviewHeld(customer.id)
 
+      // 議事録の内容（求人を提案した・応募書類を出した・面接日が決まった等）から、
+      // さらに進んだフェーズが読み取れれば自動で進める（前進のみ・離脱系は人が判断）
+      const phase = await applyPhaseFromText({ customerId: customer.id, source: '議事録', text: ex.minutes })
+
       done.add(doc.id)
       added++
       details.push({
@@ -380,6 +385,9 @@ export async function GET(req: NextRequest) {
         customer: customer.name,
         by,
         source: ex.source,
+        フェーズ: phase.applied
+          ? `${phase.from} → ${phase.to}`
+          : `変更なし（${phase.reason}）`,
       })
     } catch (e: any) {
       errored++

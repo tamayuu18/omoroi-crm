@@ -78,7 +78,7 @@ Supabase の SQL Editor で `prisma/manual/2026_add_line_contact.sql` を実行�
   - 電話番号は全角→半角・ハイフン除去のうえ、`Customer.phone` の数字だけと比較します（TimeRex 連携と同じ）。
   - 氏名は空白・記号を除いて比較し、「山田」のように姓だけでもフルネームの先頭と一致すれば矛盾なしとみなします。
   - 1顧客に紐づく LINE は1つだけです（`LineContact.customerId` がユニーク）。
-- 紐づけ済みの候補者から届いたメッセージは `LineContact.lastMessage` に直近1件だけ残し、自動返信はしません。
-  対応履歴（History）への自動記録は行っていません（必要になったら Webhook の `onMessage` に追加できます）。
+- 紐づけ済みの候補者から届いたメッセージは対応履歴（種別 `LINE`）に自動で記録し、最終対応日を更新します。自動返信はしません。
+  メッセージの内容からフェーズ（顧客ステータス）を自動で進める仕組みは `docs/phase-auto-update.md` を参照してください。
 - 管理用 API（ログイン必須）: `GET /api/line/contacts?unlinked=1`（未紐づけ一覧）、
   `PATCH /api/line/contacts/[lineUserId]`（`{ customerId }` で紐づけ、`{ customerId: null }` で解除）。
