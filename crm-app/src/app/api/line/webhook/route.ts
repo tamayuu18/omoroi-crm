@@ -101,13 +101,25 @@ async function onFollow(lineUserId: string, replyToken: string) {
     return
   }
 
+  // 友だち追加の直後だけ本人確認の案内を送る（promptedAt / promptCount に記録）
+  const now = new Date()
   await prisma.lineContact.upsert({
     where: { lineUserId },
-    create: { lineUserId, displayName, status: LINE_CONTACT_STATUS.pending },
-    update: { displayName: displayName ?? undefined, status: LINE_CONTACT_STATUS.pending, followedAt: new Date() },
+    create: { lineUserId, displayName, status: LINE_CONTACT_STATUS.pending, promptedAt: now, promptCount: 1 },
+    update: {
+      displayName: displayName ?? undefined,
+      status: LINE_CONTACT_STATUS.pending,
+      followedAt: now,
+      promptedAt: now,
+      promptCount: { increment: 1 },
+    },
   })
   await replyText(replyToken, LINE_MESSAGES.greeting)
 }
+
+// 本人確認の案内を送る上限回数（友だち追加時の1回 ＋ 電話番号なしの返信への催促1回）。
+// これを超えたら自動返信はせず、CA が顧客詳細から手動で紐づける。
+const MAX_VERIFY_PROMPTS = 2
 
 async function onUnfollow(lineUserId: string) {
   await prisma.lineContact.upsert({
@@ -122,12 +134,17 @@ async function onMessage(lineUserId: string, replyToken: string, message: LineWe
   const text: string = isText ? (message.text as string).trim() : `（${message.type || '不明'}メッセージ）`
   const now = new Date()
 
-  // follow を取りこぼしていても（Webhook 設定前からの友だちなど）ここで作る
+  // follow を取りこぼしていても（Webhook 設定前からの友だちなど）ここで作る。
+  // この場合は本人確認の案内を送っていないので、以降も自動返信はしない（会話に割り込まない）。
   let contact = await prisma.lineContact.findUnique({ where: { lineUserId } })
   if (!contact) {
     const displayName = await getLineDisplayName(lineUserId)
     contact = await prisma.lineContact.create({
-      data: { lineUserId, displayName, status: LINE_CONTACT_STATUS.pending, lastMessage: text, lastMessageAt: now },
+      data: {
+        lineUserId, displayName, status: LINE_CONTACT_STATUS.pending,
+        lastMessage: text, lastMessageAt: now,
+        note: 'Webhook設定前からの友だち（案内は未送信。顧客詳細から手動で紐づけてください）',
+      },
     })
   } else {
     contact = await prisma.lineContact.update({
@@ -149,19 +166,30 @@ async function onMessage(lineUserId: string, replyToken: string, message: LineWe
     return
   }
 
+  // 自動返信してよいのは「友だち追加時に案内を送った相手」に対して、上限回数までだけ。
+  // Webhook 設定前からの友だちや、すでに催促済みの相手には何も返さず、記録だけ残す。
+  const canPrompt = contact.promptedAt !== null && contact.promptCount < MAX_VERIFY_PROMPTS
+  const prompt = async (message: string, note: string) => {
+    await prisma.lineContact.update({
+      where: { lineUserId },
+      data: { status: LINE_CONTACT_STATUS.pending, note, promptedAt: now, promptCount: { increment: 1 } },
+    })
+    await replyText(replyToken, message)
+  }
+
   if (!isText) {
-    await replyText(replyToken, LINE_MESSAGES.needText)
+    if (canPrompt) await prompt(LINE_MESSAGES.needText, 'テキスト以外のメッセージを受信（案内を再送）')
     return
   }
 
   const result = await matchCustomerForLine(text)
 
   if (result.kind === 'needPhone') {
-    await prisma.lineContact.update({
-      where: { lineUserId },
-      data: { status: LINE_CONTACT_STATUS.pending, note: '電話番号が含まれていないメッセージを受信' },
-    })
-    await replyText(replyToken, LINE_MESSAGES.needPhone)
+    // 電話番号が無い＝本人確認の返信ではなく、ふつうの会話の可能性が高い。
+    // 案内直後の相手にだけ1回催促し、それ以外は黙って記録だけにする。
+    if (canPrompt) {
+      await prompt(LINE_MESSAGES.needPhone, '電話番号が含まれていないメッセージを受信（案内を再送）')
+    }
     return
   }
 
