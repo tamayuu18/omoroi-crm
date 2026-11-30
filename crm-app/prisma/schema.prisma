@@ -48,9 +48,30 @@ model Customer {
   history   History[]
   yomi      Yomi[]
   proposals JobProposal[]
+  lineContact LineContact?
 
   @@index([status])
   @@index([ca])
+}
+
+// 公式LINEの友だち（LINEユーザー）と顧客の紐づけ。
+// 友だち追加時に作成し、候補者が送ってきた「氏名＋電話番号」で顧客と照合して customerId を入れる。
+// 照合できなかったものは顧客詳細画面から CA が手動で紐づける。
+model LineContact {
+  lineUserId    String    @id             // LINE の userId（U で始まる固定ID）
+  displayName   String?                   // LINE の表示名（参考情報。照合には使わない）
+  customerId    String?   @unique
+  customer      Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  status        String    @default("未紐づけ")  // 未紐づけ / 要確認 / 紐づけ済 / ブロック
+  note          String?                   // 照合結果のメモ（例: 電話番号に一致する顧客なし）
+  lastMessage   String?                   // 直近に受信したテキスト（手動紐づけ時の手がかり）
+  lastMessageAt DateTime?
+  followedAt    DateTime  @default(now())
+  linkedAt      DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([status])
 }
 
 // 求人マスタ

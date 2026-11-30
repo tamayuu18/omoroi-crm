@@ -228,4 +228,30 @@ export async function ensureSchema() {
         FOREIGN KEY ("proposalId") REFERENCES "JobProposal"("id") ON DELETE CASCADE ON UPDATE CASCADE;
     EXCEPTION WHEN duplicate_object THEN NULL; END $$
   `
+
+  // ---- LineContact（公式LINEの友だちと顧客の紐づけ） ----
+  await prisma.$executeRaw`
+    CREATE TABLE IF NOT EXISTS "LineContact" (
+      "lineUserId" TEXT NOT NULL,
+      "displayName" TEXT,
+      "customerId" TEXT,
+      "status" TEXT NOT NULL DEFAULT '未紐づけ',
+      "note" TEXT,
+      "lastMessage" TEXT,
+      "lastMessageAt" TIMESTAMP(3),
+      "followedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "linkedAt" TIMESTAMP(3),
+      "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "LineContact_pkey" PRIMARY KEY ("lineUserId")
+    )
+  `
+  await prisma.$executeRaw`CREATE UNIQUE INDEX IF NOT EXISTS "LineContact_customerId_key" ON "LineContact"("customerId")`
+  await prisma.$executeRaw`CREATE INDEX IF NOT EXISTS "LineContact_status_idx" ON "LineContact"("status")`
+  await prisma.$executeRaw`
+    DO $$ BEGIN
+      ALTER TABLE "LineContact" ADD CONSTRAINT "LineContact_customerId_fkey"
+        FOREIGN KEY ("customerId") REFERENCES "Customer"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+    EXCEPTION WHEN duplicate_object THEN NULL; END $$
+  `
 }
