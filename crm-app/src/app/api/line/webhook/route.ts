@@ -1,5 +1,7 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest, NextResponse, after } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { normalizeCa } from '@/lib/ca'
+import { applyPhaseFromText } from '@/lib/phaseInference'
 import {
   LINE_CONTACT_STATUS,
   LINE_MESSAGES,
@@ -34,7 +36,8 @@ type LineWebhookMessage = { type?: string; text?: string }
  * 扱うイベント:
  *   follow   … 友だち追加。LineContact を作成し、氏名＋電話番号の送信を案内する
  *   unfollow … ブロック。status をブロックにする（紐づけ自体は残す）
- *   message  … 未紐づけなら氏名＋電話番号として解釈して顧客と照合。紐づけ済みなら直近メッセージだけ記録
+ *   message  … 未紐づけなら氏名＋電話番号として解釈して顧客と照合。
+ *               紐づけ済みなら対応履歴（type: LINE）に記録し、内容からフェーズを自動更新する
  */
 export async function POST(req: NextRequest) {
   if (!isLineConfigured()) {
@@ -140,8 +143,11 @@ async function onMessage(lineUserId: string, replyToken: string, message: LineWe
     })
   }
 
-  // 紐づけ済みの顧客からのメッセージは記録だけ（自動返信しない）
-  if (contact.customerId) return
+  // 紐づけ済みの顧客からのメッセージは対応履歴に記録する（自動返信はしない）
+  if (contact.customerId) {
+    await recordLinkedMessage(contact.customerId, text, isText)
+    return
+  }
 
   if (!isText) {
     await replyText(replyToken, LINE_MESSAGES.needText)
@@ -180,4 +186,48 @@ async function onMessage(lineUserId: string, replyToken: string, message: LineWe
     data: { status: LINE_CONTACT_STATUS.review, note: result.note },
   })
   await replyText(replyToken, LINE_MESSAGES.review)
+}
+
+/**
+ * 紐づけ済み顧客からの受信メッセージを対応履歴に残し、最終対応日を更新する。
+ * フェーズの推定（AI呼び出し）は LINE への応答を返したあとに after() で実行する。
+ * LINE は応答が遅いと失敗扱いにするため、Webhook の応答を AI の待ち時間で遅らせない。
+ */
+async function recordLinkedMessage(customerId: string, text: string, isText: boolean) {
+  const customer = await prisma.customer.findUnique({
+    where: { id: customerId },
+    select: { id: true, name: true, ca: true, nextAction: true },
+  })
+  if (!customer) return
+  const now = new Date()
+
+  await prisma.history.create({
+    data: {
+      customerId: customer.id,
+      name: customer.name,
+      ca: normalizeCa(customer.ca || ''),
+      date: now,
+      type: 'LINE',
+      result: '受信',
+      content: text,
+      createdBy: 'LINE自動連携',
+    },
+  })
+  await prisma.customer.update({ where: { id: customer.id }, data: { lastContact: now } })
+
+  // スタンプ・画像や、ごく短い返事（「はい」「了解です」）はフェーズの根拠にならないので推定しない
+  if (!isText || text.length < 6) return
+  after(async () => {
+    try {
+      const outcome = await applyPhaseFromText({
+        customerId: customer.id,
+        source: 'LINE',
+        text,
+        context: customer.nextAction ? `CRMに登録されている次回アクション: ${customer.nextAction}` : undefined,
+      })
+      console.log(`[line/webhook] phase customer=${customer.id} applied=${outcome.applied} ${outcome.applied ? `${outcome.from} → ${outcome.to}` : outcome.reason}`)
+    } catch (e) {
+      console.error('[line/webhook] phase inference failed:', e)
+    }
+  })
 }
