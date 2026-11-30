@@ -1,0 +1,183 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { prisma } from '@/lib/prisma'
+import {
+  LINE_CONTACT_STATUS,
+  LINE_MESSAGES,
+  getLineDisplayName,
+  isLineConfigured,
+  linkLineContact,
+  matchCustomerForLine,
+  replyText,
+  verifyLineSignature,
+} from '@/lib/line'
+
+export const dynamic = 'force-dynamic'
+
+// Webhook イベントのうち、この連携が参照する項目だけの型（LINE Messaging API の webhook event objects）
+type LineWebhookEvent = {
+  type?: string
+  replyToken?: string
+  source?: { type?: string; userId?: string }
+  message?: LineWebhookMessage
+}
+type LineWebhookMessage = { type?: string; text?: string }
+
+/**
+ * POST /api/line/webhook
+ *
+ * LINE Messaging API の Webhook。LINE Developers コンソールの Webhook URL に
+ * https://<このアプリのドメイン>/api/line/webhook を設定する。
+ *
+ * 認証は X-Line-Signature（チャネルシークレットによる HMAC）。INGEST_SECRET は使わない。
+ * LINE 側は 1 秒程度で 200 が返らないと再送するため、処理は軽く保ち、失敗しても 200 を返す。
+ *
+ * 扱うイベント:
+ *   follow   … 友だち追加。LineContact を作成し、氏名＋電話番号の送信を案内する
+ *   unfollow … ブロック。status をブロックにする（紐づけ自体は残す）
+ *   message  … 未紐づけなら氏名＋電話番号として解釈して顧客と照合。紐づけ済みなら直近メッセージだけ記録
+ */
+export async function POST(req: NextRequest) {
+  if (!isLineConfigured()) {
+    return NextResponse.json({ error: 'LINE_CHANNEL_SECRET が未設定です' }, { status: 500 })
+  }
+
+  const rawBody = await req.text()
+  if (!verifyLineSignature(rawBody, req.headers.get('x-line-signature'))) {
+    return NextResponse.json({ error: 'Invalid signature' }, { status: 401 })
+  }
+
+  let body: { events?: unknown }
+  try { body = JSON.parse(rawBody) } catch {
+    return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
+  }
+
+  const events = (Array.isArray(body?.events) ? body.events : []) as LineWebhookEvent[]
+  // コンソールの「検証」ボタンは events が空で届く。200 を返せばよい
+  if (events.length === 0) return NextResponse.json({ status: 'ok', handled: 0 })
+
+  let handled = 0
+  for (const ev of events) {
+    try {
+      await handleEvent(ev)
+      handled++
+    } catch (e) {
+      console.error('[line/webhook] event failed:', ev?.type, e)
+    }
+  }
+  return NextResponse.json({ status: 'ok', handled })
+}
+
+async function handleEvent(ev: LineWebhookEvent) {
+  const lineUserId: string | undefined = ev?.source?.type === 'user' ? ev.source.userId : undefined
+  if (!lineUserId) return // グループ・ルームからのイベントは対象外
+  const replyToken: string = ev.replyToken || ''
+
+  switch (ev.type) {
+    case 'follow':
+      return onFollow(lineUserId, replyToken)
+    case 'unfollow':
+      return onUnfollow(lineUserId)
+    case 'message':
+      return onMessage(lineUserId, replyToken, ev.message ?? {})
+    default:
+      return
+  }
+}
+
+async function onFollow(lineUserId: string, replyToken: string) {
+  const displayName = await getLineDisplayName(lineUserId)
+  const existing = await prisma.lineContact.findUnique({ where: { lineUserId } })
+
+  if (existing?.customerId) {
+    // ブロック解除・再追加。紐づけはそのまま生かす
+    await prisma.lineContact.update({
+      where: { lineUserId },
+      data: { status: LINE_CONTACT_STATUS.linked, displayName: displayName ?? existing.displayName, followedAt: new Date() },
+    })
+    await replyText(replyToken, LINE_MESSAGES.alreadyLinked)
+    return
+  }
+
+  await prisma.lineContact.upsert({
+    where: { lineUserId },
+    create: { lineUserId, displayName, status: LINE_CONTACT_STATUS.pending },
+    update: { displayName: displayName ?? undefined, status: LINE_CONTACT_STATUS.pending, followedAt: new Date() },
+  })
+  await replyText(replyToken, LINE_MESSAGES.greeting)
+}
+
+async function onUnfollow(lineUserId: string) {
+  await prisma.lineContact.upsert({
+    where: { lineUserId },
+    create: { lineUserId, status: LINE_CONTACT_STATUS.blocked },
+    update: { status: LINE_CONTACT_STATUS.blocked },
+  })
+}
+
+async function onMessage(lineUserId: string, replyToken: string, message: LineWebhookMessage) {
+  const isText = message.type === 'text' && typeof message.text === 'string'
+  const text: string = isText ? (message.text as string).trim() : `（${message.type || '不明'}メッセージ）`
+  const now = new Date()
+
+  // follow を取りこぼしていても（Webhook 設定前からの友だちなど）ここで作る
+  let contact = await prisma.lineContact.findUnique({ where: { lineUserId } })
+  if (!contact) {
+    const displayName = await getLineDisplayName(lineUserId)
+    contact = await prisma.lineContact.create({
+      data: { lineUserId, displayName, status: LINE_CONTACT_STATUS.pending, lastMessage: text, lastMessageAt: now },
+    })
+  } else {
+    contact = await prisma.lineContact.update({
+      where: { lineUserId },
+      data: {
+        lastMessage: text,
+        lastMessageAt: now,
+        // ブロック中に来ることは無いが、状態が古いまま残っていたら復帰扱いにする
+        ...(contact.status === LINE_CONTACT_STATUS.blocked
+          ? { status: contact.customerId ? LINE_CONTACT_STATUS.linked : LINE_CONTACT_STATUS.pending }
+          : {}),
+      },
+    })
+  }
+
+  // 紐づけ済みの顧客からのメッセージは記録だけ（自動返信しない）
+  if (contact.customerId) return
+
+  if (!isText) {
+    await replyText(replyToken, LINE_MESSAGES.needText)
+    return
+  }
+
+  const result = await matchCustomerForLine(text)
+
+  if (result.kind === 'needPhone') {
+    await prisma.lineContact.update({
+      where: { lineUserId },
+      data: { status: LINE_CONTACT_STATUS.pending, note: '電話番号が含まれていないメッセージを受信' },
+    })
+    await replyText(replyToken, LINE_MESSAGES.needPhone)
+    return
+  }
+
+  if (result.kind === 'linked') {
+    const outcome = await linkLineContact(lineUserId, result.customer.id, '氏名＋電話番号の送信により自動で紐づけ')
+    if (outcome.ok) {
+      await replyText(replyToken, LINE_MESSAGES.linked(result.customer.name))
+      return
+    }
+    // 顧客が既に別 LINE と紐づいている → 要確認へ
+    await prisma.lineContact.update({
+      where: { lineUserId },
+      data: { status: LINE_CONTACT_STATUS.review, note: `${result.customer.name} は別の LINE と紐づけ済み（${outcome.reason}）` },
+    })
+    await replyText(replyToken, LINE_MESSAGES.review)
+    return
+  }
+
+  // review
+  await prisma.lineContact.update({
+    where: { lineUserId },
+    data: { status: LINE_CONTACT_STATUS.review, note: result.note },
+  })
+  await replyText(replyToken, LINE_MESSAGES.review)
+}

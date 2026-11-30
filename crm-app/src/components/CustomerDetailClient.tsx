@@ -16,6 +16,7 @@ import {
 } from '@/lib/constants'
 import { StatusBadge, YomiRankBadge } from '@/components/StatusBadge'
 import { ProposalSection } from '@/components/ProposalSection'
+import { LineLinkSection } from '@/components/LineLinkSection'
 import { cn, calcAge, normalizeBirthDate } from '@/lib/utils'
 import { buildLeadTime, isFirstInterviewHeld } from '@/lib/leadTime'
 
@@ -1247,6 +1248,9 @@ export function CustomerDetailClient({ customerId }: { customerId: string }) {
           <InfoRow icon={<Calendar size={14} />} label="登録日" value={fmt(customer.registeredAt)} />
           <InfoRow icon={<Calendar size={14} />} label="最終更新日" value={fmt(customer.updatedAt)} />
           <InfoRow icon={<Calendar size={14} />} label="最終対応日" value={fmt(customer.lastContact)} />
+
+          <h2 className="font-bold text-gray-700 border-b pb-2 pt-2">公式LINE</h2>
+          <LineLinkSection customer={customer} onUpdate={fetchAll} />
           {customer.nextAction && (
             <div className="pt-1 bg-blue-50 rounded-lg p-2">
               <p className="text-xs text-blue-700 font-medium">次回: {customer.nextAction}</p>

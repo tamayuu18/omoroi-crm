@@ -140,9 +140,15 @@ export async function getCustomers(filters?: { status?: string | string[]; ca?: 
 // 証明写真（base64 の photoUrl、最大2MB）も含めず、有無だけを返す。画像本体は
 // /api/customers/[id]/photo からブラウザキャッシュ付きで配信する（getCustomerPhoto）。
 // 詳細画面は更新のたびに顧客情報を取り直すので、写真を同梱すると毎回転送されてしまう。
+// 公式LINEの紐づけ状態も同梱する（LINE の userId そのものは画面で使わないが、手動紐づけの解除 API に必要）
+const LINE_CONTACT_SELECT = {
+  lineUserId: true, displayName: true, status: true, note: true,
+  lastMessage: true, lastMessageAt: true, followedAt: true, linkedAt: true,
+} satisfies Prisma.LineContactSelect
+
 export async function getCustomerById(id: string) {
   const [customer, withPhoto] = await Promise.all([
-    prisma.customer.findUnique({ where: { id }, omit: { photoUrl: true } }),
+    prisma.customer.findUnique({ where: { id }, omit: { photoUrl: true }, include: { lineContact: { select: LINE_CONTACT_SELECT } } }),
     prisma.customer.count({ where: { id, photoUrl: { not: null }, NOT: { photoUrl: '' } } }),
   ])
   if (!customer) return null

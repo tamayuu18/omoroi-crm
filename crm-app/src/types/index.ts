@@ -1,6 +1,6 @@
-import type { Customer as PrismaCustomer, Task, Meeting, History as PrismaHistory, Yomi, Job, JobProposal, ProposalNote } from '@prisma/client'
+import type { Customer as PrismaCustomer, Task, Meeting, History as PrismaHistory, Yomi, Job, JobProposal, ProposalNote, LineContact } from '@prisma/client'
 
-export type { Task, Meeting, Yomi, Job, JobProposal, ProposalNote }
+export type { Task, Meeting, Yomi, Job, JobProposal, ProposalNote, LineContact }
 
 // 提案一覧に結合する求人情報（求人票本文 detail などの重いカラムは含めない）
 export type ProposalJob = Pick<Job, 'id' | 'company' | 'title' | 'area' | 'salary' | 'sourceUrl' | 'status'>
@@ -70,6 +70,9 @@ export type KpiLeadTimeRow = {
   interviewDays: number | null  // 初回面談→一次面接実施の暦日数
 }
 
+// 顧客に紐づく公式LINEの友だち情報（顧客詳細 /api/customers/[id] に同梱）
+export type LineContactLite = Pick<LineContact, 'lineUserId' | 'displayName' | 'status' | 'note' | 'lastMessage' | 'lastMessageAt' | 'followedAt' | 'linkedAt'>
+
 export type Customer = PrismaCustomer & {
   expectedRevenue?: string | null
   feeRate?: string | null
@@ -78,6 +81,7 @@ export type Customer = PrismaCustomer & {
   education?: string | null
   meetings?: Pick<Meeting, 'date'>[]
   tasks?: Pick<Task, 'id'>[]
+  lineContact?: LineContactLite | null
 }
 
 export type History = PrismaHistory & {
