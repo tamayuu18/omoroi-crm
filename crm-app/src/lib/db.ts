@@ -6,6 +6,8 @@ import {
   PROPOSAL_SELECTION_STATUSES,
   PROPOSAL_INTERVIEW_STATUSES,
   PROPOSAL_OFFER_STATUSES,
+  CUSTOMER_OFFER_PHASES,
+  CUSTOMER_ACCEPTED_PHASES,
   PROPOSAL_ACCEPTED_STATUSES,
   PROPOSAL_APPLIED_STATUSES,
   PROPOSAL_CLOSED_STATUSES,
@@ -688,6 +690,13 @@ export async function getKpi(range: KpiRange): Promise<KpiRow[]> {
     //
     // 応募件数・一次面接実施件数は「応募社数ベース」＝提案（顧客×求人）ごとに1件として数える。
     // 1人が2社に応募すれば応募件数は2件。
+    //
+    // 選考数/面接数/内定数/内定承諾数（人数ベース）は、提案ステータスに加えて顧客フェーズ
+    // （Customer.status）も見る。顧客側だけ「承諾」「入社予定」「入社済み」に更新され、
+    // 提案ステータスが「内定」「承諾」になっていないケースでも、内定（＝選考・面接も到達済み）
+    // として数える。
+    const customerOfferSql = Prisma.sql`c."status" IN (${Prisma.join(CUSTOMER_OFFER_PHASES)})`
+    const customerAcceptedSql = Prisma.sql`c."status" IN (${Prisma.join(CUSTOMER_ACCEPTED_PHASES)})`
     const proposalRows = await prisma.$queryRaw<{ ca: string; proposals: number; selections: number; applications: number; interviews: number; firstInterviews: number; firstInterviewCustomers: number; offers: number; accepted: number }[]>`
       WITH cohort AS (
         SELECT "customerId"
@@ -699,14 +708,15 @@ export async function getKpi(range: KpiRange): Promise<KpiRow[]> {
       SELECT
         COALESCE(NULLIF(p."ca", ''), '未割当') AS "ca",
         COUNT(DISTINCT p."customerId")::int AS "proposals",
-        COUNT(DISTINCT p."customerId") FILTER (WHERE p."status" IN (${Prisma.join(PROPOSAL_SELECTION_STATUSES)}))::int AS "selections",
+        COUNT(DISTINCT p."customerId") FILTER (WHERE p."status" IN (${Prisma.join(PROPOSAL_SELECTION_STATUSES)}) OR ${customerOfferSql})::int AS "selections",
         COUNT(*) FILTER (WHERE ${proposalAppliedSql})::int AS "applications",
-        COUNT(DISTINCT p."customerId") FILTER (WHERE p."status" IN (${Prisma.join(PROPOSAL_INTERVIEW_STATUSES)}))::int AS "interviews",
+        COUNT(DISTINCT p."customerId") FILTER (WHERE p."status" IN (${Prisma.join(PROPOSAL_INTERVIEW_STATUSES)}) OR ${customerOfferSql})::int AS "interviews",
         COUNT(*) FILTER (WHERE ${firstInterviewHeldSql()})::int AS "firstInterviews",
         COUNT(DISTINCT p."customerId") FILTER (WHERE ${firstInterviewHeldSql()})::int AS "firstInterviewCustomers",
-        COUNT(DISTINCT p."customerId") FILTER (WHERE p."status" IN (${Prisma.join(PROPOSAL_OFFER_STATUSES)}))::int AS "offers",
-        COUNT(DISTINCT p."customerId") FILTER (WHERE p."status" IN (${Prisma.join(PROPOSAL_ACCEPTED_STATUSES)}))::int AS "accepted"
+        COUNT(DISTINCT p."customerId") FILTER (WHERE p."status" IN (${Prisma.join(PROPOSAL_OFFER_STATUSES)}) OR ${customerOfferSql})::int AS "offers",
+        COUNT(DISTINCT p."customerId") FILTER (WHERE p."status" IN (${Prisma.join(PROPOSAL_ACCEPTED_STATUSES)}) OR ${customerAcceptedSql})::int AS "accepted"
       FROM "JobProposal" p
+      LEFT JOIN "Customer" c ON c."id" = p."customerId"
       WHERE p."customerId" IN (SELECT "customerId" FROM cohort)
       GROUP BY 1
     `

@@ -65,6 +65,13 @@ export const PROPOSAL_OFFER_STATUSES = ['内定', '承諾']
 // KPI集計で「承諾」とみなす提案ステータス
 export const PROPOSAL_ACCEPTED_STATUSES = ['承諾']
 
+// KPI集計で「内定到達」とみなす顧客フェーズ（Customer.status）。
+// 顧客フェーズが内定承諾・入社予定・入社済みまで進んでいれば、提案ステータスが「内定」「承諾」に
+// 更新されていなくても、その求職者は内定（および選考・面接到達）として数える。
+export const CUSTOMER_OFFER_PHASES = ['内定', '承諾', '入社予定', '入社済み']
+// KPI集計で「内定承諾」とみなす顧客フェーズ（承諾以降はすべて承諾済み）
+export const CUSTOMER_ACCEPTED_PHASES = ['承諾', '入社予定', '入社済み']
+
 // 初回面談から書類提出（応募）までの営業日数がこの値以上ならアラートを出す
 export const DOC_SUBMIT_ALERT_BUSINESS_DAYS = 5
 
