@@ -1,10 +1,11 @@
 'use client'
 
 import { useState, useEffect, useCallback } from 'react'
-import { Briefcase, Plus, Trash2, Pencil } from 'lucide-react'
+import { Briefcase, Plus, Trash2, Pencil, Share2, Check } from 'lucide-react'
 import type { Job, JobSummary } from '@/types'
 import { JOB_STATUS_OPTIONS, JOB_SOURCE_OPTIONS, jobSourceLabel } from '@/lib/constants'
 import { JobFormModal } from '@/components/JobFormModal'
+import { fetchJobShareLinks, copyToClipboard } from '@/lib/shareClient'
 import { cn } from '@/lib/utils'
 
 const inp =
@@ -25,6 +26,7 @@ export function JobsClient() {
   const [sourceFilter, setSourceFilter] = useState('')
   const [modalJob, setModalJob] = useState<Job | null>(null)
   const [showModal, setShowModal] = useState(false)
+  const [sharedId, setSharedId] = useState<string | null>(null)
 
   const fetchJobs = useCallback(async () => {
     const params = new URLSearchParams()
@@ -47,6 +49,20 @@ export function JobsClient() {
       return
     }
     fetchJobs()
+  }
+
+  // 候補者向け求人票（ログイン不要の公開ページ）のリンクをコピーする
+  async function handleShare(job: JobSummary) {
+    try {
+      const links = await fetchJobShareLinks([job.id])
+      const url = links[job.id]
+      if (!url) throw new Error('公開リンクを発行できませんでした')
+      await copyToClipboard(url)
+      setSharedId(job.id)
+      setTimeout(() => setSharedId(null), 1800)
+    } catch (e) {
+      alert(e instanceof Error ? e.message : '公開リンクの取得に失敗しました')
+    }
   }
 
   function openNew() { setModalJob(null); setShowModal(true) }
@@ -113,6 +129,12 @@ export function JobsClient() {
                 </div>
               </div>
               <div className="flex items-center gap-1 shrink-0">
+                <button onClick={() => handleShare(j)}
+                  title="候補者向け求人票のリンクをコピー（ログイン不要で閲覧できます）"
+                  className={cn('flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs border',
+                    sharedId === j.id ? 'border-green-500 text-green-600 bg-green-50' : 'border-gray-200 text-gray-500 hover:text-blue-600 hover:border-blue-300')}>
+                  {sharedId === j.id ? <><Check size={13} />コピー済</> : <><Share2 size={13} />候補者にシェア</>}
+                </button>
                 <button onClick={() => openEdit(j)} className="p-2 text-gray-400 hover:text-blue-600"><Pencil size={15} /></button>
                 <button onClick={() => handleDelete(j)} className="p-2 text-gray-400 hover:text-red-600"><Trash2 size={15} /></button>
               </div>

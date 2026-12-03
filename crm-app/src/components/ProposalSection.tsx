@@ -7,6 +7,7 @@ import type { Job, JobSummary, JobProposalWithJob } from '@/types'
 import { PROPOSAL_STATUS_OPTIONS, PROPOSAL_OFFER_STATUSES } from '@/lib/constants'
 import { JobFormModal } from '@/components/JobFormModal'
 import { cn } from '@/lib/utils'
+import { fetchJobShareLinks, copyToClipboard } from '@/lib/shareClient'
 
 function fmtInput(d: Date | string | null | undefined) {
   if (!d) return ''
@@ -113,26 +114,34 @@ export function ProposalSection({
   const toggleAll = () =>
     setChecked(allChecked ? new Set() : new Set(proposals.map(p => p.id)))
 
-  // 選択した求人を「会社名／求人： URL」形式でクリップボードにコピー（表示中の並び順）
+  // 選択した求人を「会社名／求人： URL」形式でクリップボードにコピー（表示中の並び順）。
+  // URL は候補者がログイン不要で見られるCRMの求人票ページ。発行できない場合だけ元の求人票URLで代用する。
   async function copySelected() {
-    const text = sortedProposals
-      .filter(p => checked.has(p.id))
-      .map(p => `${p.job.company}\n求人： ${p.job.sourceUrl ?? ''}`)
-      .join('\n\n')
-    if (!text) return
+    const selected = sortedProposals.filter(p => checked.has(p.id))
+    if (selected.length === 0) return
+    let links: Record<string, string> = {}
     try {
-      await navigator.clipboard.writeText(text)
-    } catch {
-      // クリップボードAPIが使えない環境向けフォールバック
-      const ta = document.createElement('textarea')
-      ta.value = text
-      document.body.appendChild(ta)
-      ta.select()
-      document.execCommand('copy')
-      document.body.removeChild(ta)
+      links = await fetchJobShareLinks([...new Set(selected.map(p => p.job.id))])
+    } catch (e) {
+      console.error(e)
     }
+    const text = selected
+      .map(p => `${p.job.company}\n求人： ${links[p.job.id] ?? p.job.sourceUrl ?? ''}`)
+      .join('\n\n')
+    await copyToClipboard(text)
     setCopied(true)
     setTimeout(() => setCopied(false), 1800)
+  }
+
+  // 候補者向け求人票を新しいタブで開く（送る前の確認用）
+  async function previewShare(jobId: string) {
+    try {
+      const links = await fetchJobShareLinks([jobId])
+      if (!links[jobId]) throw new Error('公開リンクを発行できませんでした')
+      window.open(links[jobId], '_blank', 'noopener,noreferrer')
+    } catch (e) {
+      alert(e instanceof Error ? e.message : '公開リンクの取得に失敗しました')
+    }
   }
 
   function loadJobs() {
@@ -316,6 +325,11 @@ export function ProposalSection({
                         求人票 <ExternalLink size={11} />
                       </a>
                     )}
+                    <button type="button" onClick={() => previewShare(p.job.id)}
+                      title="候補者に送るログイン不要の求人票ページを開く"
+                      className="text-blue-500 hover:underline flex items-center gap-0.5">
+                      候補者向け求人票 <ExternalLink size={11} />
+                    </button>
                   </div>
                   <div className="flex items-center gap-x-3 gap-y-1 mt-1.5 text-xs text-gray-500 flex-wrap">
                     <span className="flex items-center gap-1.5" title="企業への書類提出日。ステータスを「応募」以降にすると自動で記録されます">
