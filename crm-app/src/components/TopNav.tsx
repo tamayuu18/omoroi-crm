@@ -19,6 +19,9 @@ export function TopNav({ demo = false }: { demo?: boolean }) {
   const pathname = usePathname()
   const { data: session } = useSession()
 
+  // 候補者向けの公開ページ（/share/...）では社内ナビを出さない
+  if (pathname.startsWith('/share/')) return null
+
   return (
     <nav className="bg-[#1B2631] text-white shadow-lg">
       <div className="max-w-screen-xl mx-auto px-4 flex items-center h-14 gap-6">
