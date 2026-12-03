@@ -19,6 +19,7 @@ import type { KpiRow, KpiLeadTimeRow, DashboardStats } from '@/types'
 import { normalizeCa, caWhere, caVariants } from './ca'
 import { businessDaysBetween, calendarDaysBetween, jstDayEndUtc } from './leadTime'
 import type { KpiRange } from './kpiPeriod'
+import { OWN_JOBS } from './ownJobs'
 
 // 担当CA名を持つレコードの作成・更新時に、CA名の表記ゆれ（例: 「岩田珠優（社用）」）を正式名へ寄せる
 function withNormalizedCa<T extends { ca?: string | null }>(data: T): T {
@@ -301,6 +302,22 @@ const JOB_SUMMARY_SELECT = {
 } satisfies Prisma.JobSelect
 
 export type JobSummary = Prisma.JobGetPayload<{ select: typeof JOB_SUMMARY_SELECT }>
+
+// 自社求人の初期データ（ownJobs.ts）を、まだ無いものだけ登録する。
+// サーバーインスタンスごとに1回だけ実行する（失敗時は次回また試す）。
+let ownJobsEnsured: Promise<void> | undefined
+export function ensureOwnJobs(): Promise<void> {
+  if (!ownJobsEnsured) {
+    ownJobsEnsured = prisma.job
+      .createMany({ data: OWN_JOBS, skipDuplicates: true })
+      .then(() => undefined)
+      .catch(e => {
+        ownJobsEnsured = undefined
+        console.error('ensureOwnJobs failed', e)
+      })
+  }
+  return ownJobsEnsured
+}
 
 export async function getJobs(filters?: { status?: string; search?: string; source?: string }): Promise<JobSummary[]> {
   const where: Prisma.JobWhereInput = {}
