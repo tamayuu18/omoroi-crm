@@ -1,7 +1,7 @@
 export const dynamic = 'force-dynamic'
 import { type NextRequest } from 'next/server'
 import { getAppSession } from '@/lib/session'
-import { getJobs, createJob } from '@/lib/db'
+import { getJobs, createJob, ensureOwnJobs } from '@/lib/db'
 
 export async function GET(request: NextRequest) {
   const session = await getAppSession()
@@ -11,7 +11,9 @@ export async function GET(request: NextRequest) {
     const params = request.nextUrl.searchParams
     const status = params.get('status') ?? undefined
     const search = params.get('search') ?? undefined
-    const jobs = await getJobs({ status, search })
+    const source = params.get('source') ?? undefined
+    await ensureOwnJobs()
+    const jobs = await getJobs({ status, search, source })
     return Response.json(jobs)
   } catch (e) {
     console.error(e)

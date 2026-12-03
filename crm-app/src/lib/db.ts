@@ -13,11 +13,13 @@ import {
   MEETING_HELD_STATUSES,
   DOC_SUBMIT_PENDING_STATUSES,
   DOC_SUBMIT_ALERT_BUSINESS_DAYS,
+  JOB_SOURCE_LABELS,
 } from './constants'
 import type { KpiRow, KpiLeadTimeRow, DashboardStats } from '@/types'
 import { normalizeCa, caWhere, caVariants } from './ca'
 import { businessDaysBetween, calendarDaysBetween, jstDayEndUtc } from './leadTime'
 import type { KpiRange } from './kpiPeriod'
+import { OWN_JOBS } from './ownJobs'
 
 // 担当CA名を持つレコードの作成・更新時に、CA名の表記ゆれ（例: 「岩田珠優（社用）」）を正式名へ寄せる
 function withNormalizedCa<T extends { ca?: string | null }>(data: T): T {
@@ -301,15 +303,37 @@ const JOB_SUMMARY_SELECT = {
 
 export type JobSummary = Prisma.JobGetPayload<{ select: typeof JOB_SUMMARY_SELECT }>
 
-export async function getJobs(filters?: { status?: string; search?: string }): Promise<JobSummary[]> {
+// 自社求人の初期データ（ownJobs.ts）を、まだ無いものだけ登録する。
+// サーバーインスタンスごとに1回だけ実行する（失敗時は次回また試す）。
+let ownJobsEnsured: Promise<void> | undefined
+export function ensureOwnJobs(): Promise<void> {
+  if (!ownJobsEnsured) {
+    ownJobsEnsured = prisma.job
+      .createMany({ data: OWN_JOBS, skipDuplicates: true })
+      .then(() => undefined)
+      .catch(e => {
+        ownJobsEnsured = undefined
+        console.error('ensureOwnJobs failed', e)
+      })
+  }
+  return ownJobsEnsured
+}
+
+export async function getJobs(filters?: { status?: string; search?: string; source?: string }): Promise<JobSummary[]> {
   const where: Prisma.JobWhereInput = {}
   if (filters?.status) where.status = filters.status
+  if (filters?.source) where.source = filters.source
   if (filters?.search) {
     where.OR = [
       { company: { contains: filters.search } },
       { title: { contains: filters.search } },
       { area: { contains: filters.search } },
     ]
+    // 「自社」「サーカス」など取得元の表示名で検索したときは、その取得元の求人も当てる
+    const bySource = Object.entries(JOB_SOURCE_LABELS)
+      .filter(([, label]) => label.includes(filters.search!))
+      .map(([key]) => key)
+    if (bySource.length) where.OR.push({ source: { in: bySource } })
   }
   return prisma.job.findMany({ where, orderBy: { updatedAt: 'desc' }, select: JOB_SUMMARY_SELECT })
 }

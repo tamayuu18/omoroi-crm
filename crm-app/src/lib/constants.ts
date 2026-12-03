@@ -30,6 +30,22 @@ export const GENDER_OPTIONS = ['男性', '女性', 'その他']
 // 求人マスタの募集状況
 export const JOB_STATUS_OPTIONS = ['募集中', '停止', 'クローズ']
 
+// 求人の取得元（Job.source）と画面表示名。
+// own    = 自社求人（企業と直接やり取りしている求人。媒体を介さない）
+// manual = 手入力（媒体不明・その他）
+// それ以外は求人票URLから自動取得できる媒体。
+export const JOB_SOURCE_LABELS: Record<string, string> = {
+  own: '自社',
+  circus: 'サーカス',
+  jobins: 'ジョビンズ',
+  jobuddy: 'jobuddy',
+  manual: '手入力',
+}
+export const JOB_SOURCE_OPTIONS = Object.keys(JOB_SOURCE_LABELS)
+export function jobSourceLabel(source: string | null | undefined): string {
+  return source ? (JOB_SOURCE_LABELS[source] ?? source) : ''
+}
+
 // 求人提案のステータス（順序＝選考ファネル）
 export const PROPOSAL_STATUS_OPTIONS = [
   '提案', '意思確認', '応募', '書類選考', '面接', '内定', '承諾', '辞退', '見送り',

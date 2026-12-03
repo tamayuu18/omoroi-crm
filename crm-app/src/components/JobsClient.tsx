@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { Briefcase, Plus, Trash2, Pencil } from 'lucide-react'
 import type { Job, JobSummary } from '@/types'
-import { JOB_STATUS_OPTIONS } from '@/lib/constants'
+import { JOB_STATUS_OPTIONS, JOB_SOURCE_OPTIONS, jobSourceLabel } from '@/lib/constants'
 import { JobFormModal } from '@/components/JobFormModal'
 import { cn } from '@/lib/utils'
 
@@ -22,6 +22,7 @@ export function JobsClient() {
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
+  const [sourceFilter, setSourceFilter] = useState('')
   const [modalJob, setModalJob] = useState<Job | null>(null)
   const [showModal, setShowModal] = useState(false)
 
@@ -29,10 +30,11 @@ export function JobsClient() {
     const params = new URLSearchParams()
     if (search) params.set('search', search)
     if (statusFilter) params.set('status', statusFilter)
+    if (sourceFilter) params.set('source', sourceFilter)
     const res = await fetch(`/api/jobs?${params}`, { cache: 'no-store' })
     if (res.ok) setJobs(await res.json())
     setLoading(false)
-  }, [search, statusFilter])
+  }, [search, statusFilter, sourceFilter])
 
   useEffect(() => { fetchJobs() }, [fetchJobs])
 
@@ -76,6 +78,11 @@ export function JobsClient() {
           <option value="">全状況</option>
           {JOB_STATUS_OPTIONS.map(s => <option key={s} value={s}>{s}</option>)}
         </select>
+        <select value={sourceFilter} onChange={e => setSourceFilter(e.target.value)}
+          className="border border-gray-200 rounded-lg px-3 py-2 text-sm">
+          <option value="">全取得元</option>
+          {JOB_SOURCE_OPTIONS.map(s => <option key={s} value={s}>{jobSourceLabel(s)}</option>)}
+        </select>
       </div>
 
       {loading ? (
@@ -91,8 +98,9 @@ export function JobsClient() {
                   <span className="font-medium text-gray-900">{j.title}</span>
                   <span className={cn('text-xs px-2 py-0.5 rounded-full', statusColor[j.status] ?? 'bg-gray-100 text-gray-500')}>{j.status}</span>
                   {j.source && j.source !== 'manual' && (
-                    <span className="text-xs px-2 py-0.5 rounded-full bg-blue-50 text-blue-600">
-                      {j.source === 'circus' ? 'サーカス' : j.source === 'jobins' ? 'ジョビンズ' : j.source === 'jobuddy' ? 'jobuddy' : j.source}
+                    <span className={cn('text-xs px-2 py-0.5 rounded-full',
+                      j.source === 'own' ? 'bg-amber-50 text-amber-700' : 'bg-blue-50 text-blue-600')}>
+                      {jobSourceLabel(j.source)}
                     </span>
                   )}
                 </div>

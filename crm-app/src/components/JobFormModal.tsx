@@ -4,7 +4,7 @@ import { useState, useRef } from 'react'
 import { X, Link2, Loader2, FileText, Upload } from 'lucide-react'
 import type { Job } from '@/types'
 import type { JobDraft } from '@/lib/jobScrape'
-import { JOB_STATUS_OPTIONS } from '@/lib/constants'
+import { JOB_STATUS_OPTIONS, JOB_SOURCE_OPTIONS, jobSourceLabel } from '@/lib/constants'
 import { cn } from '@/lib/utils'
 
 const inp =
@@ -71,7 +71,8 @@ export function JobFormModal({
       employment: d.employment ?? p.employment,
       feeRate: d.feeRate ?? p.feeRate,
       detail: d.detail ?? p.detail,
-      source: d.source ?? p.source,
+      // 媒体を判定できた場合だけ取得元を上書きする（「自社」を選んだ上で対象外URLを取り込んでも消さない）
+      source: d.source && d.source !== 'manual' ? d.source : p.source,
       sourceUrl: d.sourceUrl || fallbackUrl || p.sourceUrl,
     }))
   }
@@ -119,7 +120,7 @@ export function JobFormModal({
       if (!res.ok) throw new Error()
       const d: JobDraft = await res.json()
       applyDraft(d, url)
-      const label = d.source === 'circus' ? 'サーカス' : d.source === 'jobins' ? 'ジョビンズ' : d.source === 'jobuddy' ? 'jobuddy' : '対象外サイト'
+      const label = d.source === 'manual' ? '対象外サイト' : jobSourceLabel(d.source)
       if (d.company || d.title) {
         setMsg(`${label}から取得しました。内容を確認・修正して保存してください。`)
         setShowPaste(false)
@@ -265,9 +266,18 @@ export function JobFormModal({
               </select>
             </div>
           </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">職種・ポジション *</label>
-            <input value={form.title} onChange={e => set('title', e.target.value)} className={inp} />
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">職種・ポジション *</label>
+              <input value={form.title} onChange={e => set('title', e.target.value)} className={inp} />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">取得元</label>
+              <select value={form.source} onChange={e => set('source', e.target.value)} className={inp}>
+                {JOB_SOURCE_OPTIONS.map(s => <option key={s} value={s}>{jobSourceLabel(s)}</option>)}
+              </select>
+              <p className="text-[11px] text-gray-500 mt-1">媒体を介さず企業と直接やり取りしている求人は「自社」を選択</p>
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
