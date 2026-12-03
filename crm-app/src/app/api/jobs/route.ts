@@ -11,7 +11,8 @@ export async function GET(request: NextRequest) {
     const params = request.nextUrl.searchParams
     const status = params.get('status') ?? undefined
     const search = params.get('search') ?? undefined
-    const jobs = await getJobs({ status, search })
+    const source = params.get('source') ?? undefined
+    const jobs = await getJobs({ status, search, source })
     return Response.json(jobs)
   } catch (e) {
     console.error(e)

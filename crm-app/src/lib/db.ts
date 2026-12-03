@@ -13,6 +13,7 @@ import {
   MEETING_HELD_STATUSES,
   DOC_SUBMIT_PENDING_STATUSES,
   DOC_SUBMIT_ALERT_BUSINESS_DAYS,
+  JOB_SOURCE_LABELS,
 } from './constants'
 import type { KpiRow, KpiLeadTimeRow, DashboardStats } from '@/types'
 import { normalizeCa, caWhere, caVariants } from './ca'
@@ -301,15 +302,21 @@ const JOB_SUMMARY_SELECT = {
 
 export type JobSummary = Prisma.JobGetPayload<{ select: typeof JOB_SUMMARY_SELECT }>
 
-export async function getJobs(filters?: { status?: string; search?: string }): Promise<JobSummary[]> {
+export async function getJobs(filters?: { status?: string; search?: string; source?: string }): Promise<JobSummary[]> {
   const where: Prisma.JobWhereInput = {}
   if (filters?.status) where.status = filters.status
+  if (filters?.source) where.source = filters.source
   if (filters?.search) {
     where.OR = [
       { company: { contains: filters.search } },
       { title: { contains: filters.search } },
       { area: { contains: filters.search } },
     ]
+    // 「自社」「サーカス」など取得元の表示名で検索したときは、その取得元の求人も当てる
+    const bySource = Object.entries(JOB_SOURCE_LABELS)
+      .filter(([, label]) => label.includes(filters.search!))
+      .map(([key]) => key)
+    if (bySource.length) where.OR.push({ source: { in: bySource } })
   }
   return prisma.job.findMany({ where, orderBy: { updatedAt: 'desc' }, select: JOB_SUMMARY_SELECT })
 }
