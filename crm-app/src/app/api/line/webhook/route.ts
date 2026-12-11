@@ -36,7 +36,7 @@ type LineWebhookMessage = { type?: string; text?: string }
  * 扱うイベント:
  *   follow   … 友だち追加。LineContact を作成し、氏名＋電話番号の送信を案内する
  *   unfollow … ブロック。status をブロックにする（紐づけ自体は残す）
- *   message  … 未紐づけなら氏名＋電話番号として解釈して顧客と照合。
+ *   message  … 未紐づけなら氏名＋電話番号として解釈して顧客と照合（電話番号が無ければ記録のみ。案内は再送しない）。
  *               紐づけ済みなら対応履歴（type: LINE）に記録し、内容からフェーズを自動更新する
  */
 export async function POST(req: NextRequest) {
@@ -117,10 +117,6 @@ async function onFollow(lineUserId: string, replyToken: string) {
   await replyText(replyToken, LINE_MESSAGES.greeting)
 }
 
-// 本人確認の案内を送る上限回数（友だち追加時の1回 ＋ 電話番号なしの返信への催促1回）。
-// これを超えたら自動返信はせず、CA が顧客詳細から手動で紐づける。
-const MAX_VERIFY_PROMPTS = 2
-
 async function onUnfollow(lineUserId: string) {
   await prisma.lineContact.upsert({
     where: { lineUserId },
@@ -166,32 +162,14 @@ async function onMessage(lineUserId: string, replyToken: string, message: LineWe
     return
   }
 
-  // 自動返信してよいのは「友だち追加時に案内を送った相手」に対して、上限回数までだけ。
-  // Webhook 設定前からの友だちや、すでに催促済みの相手には何も返さず、記録だけ残す。
-  const canPrompt = contact.promptedAt !== null && contact.promptCount < MAX_VERIFY_PROMPTS
-  const prompt = async (message: string, note: string) => {
-    await prisma.lineContact.update({
-      where: { lineUserId },
-      data: { status: LINE_CONTACT_STATUS.pending, note, promptedAt: now, promptCount: { increment: 1 } },
-    })
-    await replyText(replyToken, message)
-  }
-
-  if (!isText) {
-    if (canPrompt) await prompt(LINE_MESSAGES.needText, 'テキスト以外のメッセージを受信（案内を再送）')
-    return
-  }
+  // 本人確認の案内（氏名＋電話番号を送ってください）は友だち追加時の1回だけ。
+  // その後にスタンプや電話番号の無いメッセージが来ても案内は再送せず、記録だけ残す
+  // （ふつうの会話に割り込まない。紐づけは CA が顧客詳細から手動で行う）。
+  if (!isText) return
 
   const result = await matchCustomerForLine(text)
 
-  if (result.kind === 'needPhone') {
-    // 電話番号が無い＝本人確認の返信ではなく、ふつうの会話の可能性が高い。
-    // 案内直後の相手にだけ1回催促し、それ以外は黙って記録だけにする。
-    if (canPrompt) {
-      await prompt(LINE_MESSAGES.needPhone, '電話番号が含まれていないメッセージを受信（案内を再送）')
-    }
-    return
-  }
+  if (result.kind === 'needPhone') return
 
   if (result.kind === 'linked') {
     const outcome = await linkLineContact(lineUserId, result.customer.id, '氏名＋電話番号の送信により自動で紐づけ')

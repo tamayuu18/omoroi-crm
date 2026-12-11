@@ -69,7 +69,7 @@ model LineContact {
   followedAt    DateTime  @default(now())
   linkedAt      DateTime?
   promptedAt    DateTime? // 本人確認の案内（氏名＋電話番号を送ってください）を最後に送った日時
-  promptCount   Int       @default(0) // 案内を送った回数。上限を超えたら自動返信しない（会話への割り込み防止）
+  promptCount   Int       @default(0) // 案内を送った回数（友だち追加・再追加のたびに1回。メッセージ受信時には再送しない）
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
