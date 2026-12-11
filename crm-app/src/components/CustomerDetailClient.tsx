@@ -17,7 +17,7 @@ import {
 import { StatusBadge, YomiRankBadge } from '@/components/StatusBadge'
 import { ProposalSection } from '@/components/ProposalSection'
 import { LineLinkSection } from '@/components/LineLinkSection'
-import { LineChatTab, filterLineHistory } from '@/components/LineChatTab'
+import { LineChatTab, filterLineHistory, isLineMessageHistory } from '@/components/LineChatTab'
 import { cn, calcAge, normalizeBirthDate } from '@/lib/utils'
 import { buildLeadTime, isFirstInterviewHeld } from '@/lib/leadTime'
 
@@ -1090,6 +1090,10 @@ export function CustomerDetailClient({ customerId }: { customerId: string }) {
 
   const stageIndex = getStageIndex(customer.status)
 
+  // LINE のメッセージは「LINE」タブだけに出す。「すべて」「活動履歴」には混ぜない
+  // （LINE をきっかけにしたステータス自動更新は CRM 上の変更なので活動履歴にも残す）
+  const activityHistory = history.filter((h) => !isLineMessageHistory(h))
+
   // すべてタブ: 履歴+タスク+面談を日付順でマージ
   type AllItem =
     | { kind: 'history'; data: History }
@@ -1097,7 +1101,7 @@ export function CustomerDetailClient({ customerId }: { customerId: string }) {
     | { kind: 'meeting'; data: Meeting }
 
   const allItems: AllItem[] = [
-    ...history.map(d => ({ kind: 'history' as const, data: d })),
+    ...activityHistory.map(d => ({ kind: 'history' as const, data: d })),
     ...tasks.map(d => ({ kind: 'task' as const, data: d })),
     ...meetings.map(d => ({ kind: 'meeting' as const, data: d })),
   ].sort((a, b) => {
@@ -1273,7 +1277,7 @@ export function CustomerDetailClient({ customerId }: { customerId: string }) {
           <div className="flex border-b border-gray-200">
             {([
               { key: 'all', label: 'すべて', count: allItems.length },
-              { key: 'history', label: '活動履歴', count: history.length },
+              { key: 'history', label: '活動履歴', count: activityHistory.length },
               { key: 'tasks', label: 'タスク', count: tasks.length },
               { key: 'meetings', label: '面談', count: meetings.length },
               { key: 'proposals', label: '提案求人', count: proposals.length },
@@ -1325,9 +1329,9 @@ export function CustomerDetailClient({ customerId }: { customerId: string }) {
 
             {/* 活動履歴タブ */}
             {tab === 'history' && (
-              history.length === 0 ? <EmptyState message="活動履歴がありません" /> : (
+              activityHistory.length === 0 ? <EmptyState message="活動履歴がありません" /> : (
                 <div className="space-y-3">
-                  {history.map((h) => <HistoryItem key={h.id} h={h} onUpdate={fetchAll} />)}
+                  {activityHistory.map((h) => <HistoryItem key={h.id} h={h} onUpdate={fetchAll} />)}
                 </div>
               )
             )}

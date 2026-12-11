@@ -12,10 +12,15 @@ function toDate(d: Date | string | null | undefined): Date | null {
   return Number.isNaN(x.getTime()) ? null : x
 }
 
+/** LINE のメッセージ（受信・送信）の対応履歴か。LINE タブだけに表示し、「すべて」「活動履歴」には出さない */
+export function isLineMessageHistory(h: History): boolean {
+  return (h.type || '').includes('LINE')
+}
+
 /** 対応履歴のうち LINE 関連（受信・送信メッセージと、LINE をきっかけにしたステータス自動更新）だけを返す */
 export function filterLineHistory(history: History[]): History[] {
   return history.filter((h) =>
-    (h.type || '').includes('LINE') ||
+    isLineMessageHistory(h) ||
     ((h.type || '').includes('ステータス') && h.createdBy === 'LINE自動連携')
   )
 }
