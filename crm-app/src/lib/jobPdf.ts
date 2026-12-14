@@ -5,7 +5,7 @@
 // （就業場所・福利厚生・加入保険のブロック）は、罫線に頼らず行の位置関係から読む。
 
 import { extractPdfLayout, linesOf, unwrapLines, type Cell, type CellLine, type PdfLayout, type TextRun } from './pdfLayout'
-import { toManYen, toJobuddyPublicUrl, type JobDraft } from './jobScrape'
+import { toManYen, toJobuddyPublicUrl, appendOtherSection, type JobDraft } from './jobScrape'
 
 // 求人票に現れるラベル（セル内の文字列がこれに一致したらラベルセルとみなす）
 const LABELS = [
@@ -307,7 +307,27 @@ export function parseJobuddySheet(layout: PdfLayout): JobDraft {
     )),
   ) || undefined
 
+  // 取りこぼし防止：ラベル表に無い項目や、上の整形で拾えなかったセル・表外の文字列を全て
+  // 「その他の記載事項」として載せる（求人票に書いてある内容を削らない）
+  appendOtherSection(draft, leftoverLines(layout))
+
   return draft
+}
+
+// 求人票の全セル（と表の外にある本文）の文字列を行単位で返す。ラベルそのものと縦書きラベルの文字は除く
+function leftoverLines(layout: PdfLayout): { value: string }[] {
+  const out: { value: string }[] = []
+  const push = (t: string) => { const v = t.trim(); if (v && !matchLabel(v)) out.push({ value: v }) }
+  for (const cell of layout.cells) {
+    const runs = cell.runs.filter(r => !isStackedChar(r, layout.runs))
+    const ls = linesOf(runs).filter(l => !matchLabel(l.text))
+    for (const t of unwrapLines(ls, cell.right)) push(t)
+  }
+  // 表のセルに入らなかった文字（表題や章見出しなど。ヘッダー・フッターは除く）
+  const inCells = new Set(layout.cells.flatMap(c => c.runs))
+  const outside = layout.runs.filter(r => !inCells.has(r) && r.y > 30 && r.y < layout.pageHeight - 30)
+  for (const l of linesOf(outside)) push(l.text)
+  return out
 }
 
 // PDFのバイト列から求人下書きを作る。jobuddy 求人票として読めない場合は全文を詳細欄に入れて返す。
@@ -324,7 +344,7 @@ export async function parseJobPdf(data: Uint8Array): Promise<JobDraft> {
   return {
     source: 'manual',
     sourceUrl: '',
-    detail: fallback.slice(0, 20000) || undefined,
+    detail: fallback || undefined,
     _debug: {
       fetched: true,
       extracted: false,
