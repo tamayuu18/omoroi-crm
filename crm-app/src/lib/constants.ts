@@ -23,7 +23,7 @@ export const ASSIGNEE_OPTIONS = [
 // 画面に表示するアプリ名。他社環境では NEXT_PUBLIC_APP_NAME で差し替える。
 export const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || 'おもろいCRM'
 
-export const INFLOW_OPTIONS = ['Lreach', 'リファラル', 'その他']
+export const INFLOW_OPTIONS = ['Lreach', 'Yuras', 'リファラル', 'その他']
 
 export const GENDER_OPTIONS = ['男性', '女性', 'その他']
 

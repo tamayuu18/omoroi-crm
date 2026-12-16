@@ -336,6 +336,7 @@ function EditInfoModal({ customer, onClose, onUpdate }: ModalProps) {
           <Row label="流入元">
             <select value={form.inflow} onChange={f('inflow')} className={inp}>
               <option value="">— 選択 —</option>
+              {form.inflow && !INFLOW_OPTIONS.includes(form.inflow) && <option value={form.inflow}>{form.inflow}</option>}
               {INFLOW_OPTIONS.map(o => <option key={o} value={o}>{o}</option>)}
             </select>
           </Row>
