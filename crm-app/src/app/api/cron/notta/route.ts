@@ -45,6 +45,9 @@ export const maxDuration = 300 // 秒
  * 1件ごとにAI生成が走るため、時間制限で途中終了したら再実行してください
  * （作り直し済みの履歴は次回スキップされます）。新しい面談から順に処理します。
  *
+ * 未処理のドキュメントは新しい面談から順に処理し、時間切れになった分は翌日の実行に
+ * 持ち越します（NOTTA_CONCURRENCY 件を並行して処理。既定3、最大8）。
+ *
  * 通常の実行でも、新しいドキュメントの取り込みが終わって時間が残っていれば、
  * 詳細議事録になっていない過去の履歴（文字起こしのまま・要約のまま）を
  * 新しい面談から順に自動で作り直します（1回の実行で最大 NOTTA_AUTO_REWRITE_MAX 件、
@@ -298,6 +301,13 @@ export async function GET(req: NextRequest) {
     }
     primary.push({ doc, customer: pre.customer, by: pre.by })
   }
+
+  // 新しい面談から順に処理する。Drive の一覧は作成日時の昇順なので、そのままだと
+  // 溜まった未処理分を古い順に消化することになり、直近の面談の議事録がいつまでも
+  // 反映されない（時間切れで翌日以降に持ち越されるのは古い面談の方にする）。
+  const newestFirst = (a: Target, b: Target) => b.doc.createdTime.localeCompare(a.doc.createdTime)
+  primary.sort(newestFirst)
+  deferred.sort(newestFirst)
 
   const targets = [...primary, ...deferred]
   let processed = 0

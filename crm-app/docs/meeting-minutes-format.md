@@ -160,8 +160,11 @@ GET /api/cron/notta?key=<CRON_SECRET>&rewrite=1
      `CRON_SECRET` が変わっていないかを確認してください。
 2. ログが流れてしまったときは `GET /api/cron/notta?key=<CRON_SECRET>&dry=2` で照合状況を、
    `GET /api/cron/notta?key=<CRON_SECRET>` で実際の取り込みを手動で実行し、応答の `details` を見てください。
-3. 面談の多い日は `status: partial` になり翌日に持ち越します。`NOTTA_CONCURRENCY`（既定3）を上げると
-   1回の実行で処理できる件数が増えます。
+3. 面談の多い日は `status: partial` になり翌日に持ち越します（ログの `remaining=N` が持ち越し件数）。
+   未処理分は新しい面談から順に処理するので、直近の面談から先に反映されます。
+   `NOTTA_CONCURRENCY`（既定3）を上げると 1回の実行で処理できる件数が増えます。
+   溜まった分をすぐ消化したいときは `GET /api/cron/notta?key=<CRON_SECRET>` を
+   `status: ok` になるまで数回呼んでください。
 
 ## 運用上の注意
 
