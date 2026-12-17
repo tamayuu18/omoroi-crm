@@ -85,7 +85,9 @@ export async function GET(req: NextRequest) {
   try {
     docs = await listNottaDocs(folderId)
   } catch (e: any) {
-    return NextResponse.json({ error: `Drive走査に失敗: ${String(e?.message || e)}` }, { status: 500 })
+    const message = String(e?.message || e)
+    console.error(`[cron/notta] Drive走査に失敗: ${message.slice(0, 500)}`)
+    return NextResponse.json({ error: `Drive走査に失敗: ${message}` }, { status: 500 })
   }
 
   if (dry === '1') {
@@ -301,15 +303,14 @@ export async function GET(req: NextRequest) {
   let processed = 0
   let timeLimited = false
 
-  for (const t of targets) {
-    // 詳細議事録のAI生成は1件あたり1分前後かかるため、余裕を持って打ち切る
-    if (timeLeft() < 90_000) {
-      timeLimited = true
-      break
-    }
-    const doc = t.doc
-    processed++
+  // 1件ずつ直列に処理すると、1回の実行（約4分）で着手できるのは2〜3件が上限で、
+  // 面談が1日に3〜4件ある週はいつまでも追いつかず、新しい面談の議事録が
+  // 何日も反映されない。AI生成は待ち時間が大半なので、数件を並行して進める。
+  const concurrency = Math.min(8, Math.max(1, Number(process.env.NOTTA_CONCURRENCY || 3)))
+  let cursor = 0
 
+  const processOne = async (t: Target) => {
+    const doc = t.doc
     try {
       let customer = t.customer
       let by = t.by
@@ -318,7 +319,7 @@ export async function GET(req: NextRequest) {
       if (!text.trim()) {
         skipped++
         details.push({ file: doc.name, skipped: '本文が空' })
-        continue
+        return
       }
 
       // 文字起こしから詳細議事録を生成する（Nottaの要約は参考情報として渡す）。
@@ -338,7 +339,7 @@ export async function GET(req: NextRequest) {
             推定した顧客名: post.name,
             ...(post.note ? { note: post.note } : {}),
           })
-          continue
+          return
         }
         customer = post.customer
         by = post.by
@@ -391,9 +392,26 @@ export async function GET(req: NextRequest) {
       })
     } catch (e: any) {
       errored++
-      details.push({ file: doc.name, error: String(e?.message || e).slice(0, 500) })
+      const message = String(e?.message || e).slice(0, 500)
+      // cron の応答は Vercel のダッシュボードからは見えないので、原因をログにも残す
+      console.error(`[cron/notta] 失敗: ${doc.name}: ${message}`)
+      details.push({ file: doc.name, error: message })
     }
   }
+
+  const worker = async () => {
+    while (cursor < targets.length) {
+      // 詳細議事録のAI生成は1件あたり1分前後かかるため、余裕を持って打ち切る
+      if (timeLeft() < 90_000) {
+        timeLimited = true
+        return
+      }
+      const t = targets[cursor++]
+      processed++
+      await processOne(t)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, worker))
 
   const remaining = targets.length - processed
 
@@ -482,6 +500,14 @@ export async function GET(req: NextRequest) {
   }
 
   // Vercelのログで実行結果を確認できるように要点を出力する
+  for (const d of details) {
+    if (d.matched === false) {
+      console.warn(`[cron/notta] 未照合: ${d.file}（推定した顧客名: ${d.推定した顧客名 || '-'}）${d.note ? ` ${d.note}` : ''}`)
+    }
+  }
+  for (const d of rewriteDetails) {
+    if (d.error) console.error(`[cron/notta] 作り直し失敗: ${d.file || ''}: ${d.error}`)
+  }
   console.log(
     `[cron/notta] status=${summaryJson.status} total=${docs.length} added=${added} notMatched=${notMatched} skipped=${skipped} errored=${errored}${timeLimited ? ` remaining=${remaining}` : ''} rewritten=${rewritten} rewriteErrored=${rewriteErrored}`
   )

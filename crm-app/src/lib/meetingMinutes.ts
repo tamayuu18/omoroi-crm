@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma'
 import { MINUTES_FIRST_HEADING, MINUTES_RULES, MINUTES_TEMPLATE } from '@/lib/minutesFormat'
+import { anthropicMessages, anthropicText } from '@/lib/anthropic'
 
 export type Extracted = {
   personName: string
@@ -13,8 +14,8 @@ export type Extracted = {
   source?: '文字起こし' | '要約'  // 議事録の元にした本文の種別
 }
 
-// 使用モデルは環境変数で変更可能。現行のモデルIDに合わせて設定してください。
-const ANTHROPIC_MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-5'
+// 使用モデルは環境変数 ANTHROPIC_MODEL で変更可能（src/lib/anthropic.ts）。
+// 提供終了したモデルIDが設定されていても、既定モデルで代替して生成を続ける。
 
 /* ------------------------------------------------------------------ *
  * ファイル名から「顧客（求職者）」の氏名を推定する
@@ -452,31 +453,12 @@ export async function generateMinutes(fileName: string, docText: string): Promis
     )
   }
 
-  const res = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-api-key': apiKey,
-      'anthropic-version': '2023-06-01',
-    },
-    body: JSON.stringify({
-      model: ANTHROPIC_MODEL,
-      max_tokens: MAX_OUTPUT_TOKENS,
-      system,
-      messages: [{ role: 'user', content: user.join('\n') }],
-    }),
+  const data = await anthropicMessages({
+    max_tokens: MAX_OUTPUT_TOKENS,
+    system,
+    messages: [{ role: 'user', content: user.join('\n') }],
   })
-
-  if (!res.ok) {
-    throw new Error(`Anthropic API error: ${res.status} ${await res.text()}`)
-  }
-  const data = await res.json()
-  const blocks: { type?: string; text?: string }[] = Array.isArray(data?.content) ? data.content : []
-  const out = blocks
-    .filter((b) => b?.type === 'text')
-    .map((b) => b.text || '')
-    .join('')
-    .trim()
+  const out = anthropicText(data)
   if (data?.stop_reason === 'max_tokens') {
     console.warn(`[meetingMinutes] 出力が上限（${MAX_OUTPUT_TOKENS}トークン）に達しました: ${fileName}`)
   }
