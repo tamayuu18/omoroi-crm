@@ -128,7 +128,8 @@ GET /api/cron/notta?key=<CRON_SECRET>&rewrite=1
 | `ANTHROPIC_API_KEY` | （必須） | 未設定だと何も記録しない（`status: error`） |
 | `NOTTA_AUTO_REWRITE` | `1` | `0` で日次実行での過去履歴の自動作り直しを無効にする |
 | `NOTTA_AUTO_REWRITE_MAX` | `3` | 1回の実行で自動で作り直す過去履歴の最大件数 |
-| `ANTHROPIC_MODEL` | `claude-sonnet-5` | 議事録生成に使うモデル |
+| `ANTHROPIC_MODEL` | `claude-sonnet-5` | 議事録生成に使うモデル。提供終了したIDが設定されていると API が 404 を返すため、その場合は既定モデルで代替し、ログに警告を出す |
+| `NOTTA_CONCURRENCY` | `3` | 1回の実行で同時に生成する議事録の件数（最大8） |
 | `MINUTES_MAX_INPUT_CHARS` | `150000` | AIに渡す文字起こしの上限文字数（超えた分は先頭のみ使用） |
 | `MINUTES_MAX_OUTPUT_TOKENS` | `8000` | 議事録本文の出力上限トークン |
 | `CRON_TIME_BUDGET_MS` | `240000` | 1回の実行で使う時間。残り90秒を切ると次の面談には着手しない |
@@ -145,9 +146,29 @@ GET /api/cron/notta?key=<CRON_SECRET>&rewrite=1
    （設定している場合。現在提供されているモデルIDであること）を確認し、
    cron の応答の `errored` / `details[].error` を見てください。
 
+## 「新しい面談の議事録が反映されない」ときの確認手順
+
+1. Vercel の Logs で `[cron/notta]` を検索する。1回の実行につき次が出ます。
+   - `status=... added=N notMatched=N skipped=N errored=N` … 実行結果の要約。`errored` が 0 でないときは
+     直前に `[cron/notta] 失敗: <ファイル名>: <原因>` が出ています。
+   - `[cron/notta] 未照合: <ファイル名>（推定した顧客名: ○○）` … ファイル名から顧客を特定できず、
+     記録しなかったもの。CRM側の氏名表記（姓名の間の空白、旧姓など）と合わせるか、
+     Nottaのファイル名に「面談: ○○様」の形で氏名を入れてください。
+   - `[anthropic] ANTHROPIC_MODEL="..." は利用できません` … 設定したモデルIDが提供終了しています。
+     その実行は既定モデルで代替されるので、環境変数を現在のIDに更新するか削除してください。
+   - 何も出ていない … cron が動いていません。Vercel の Settings → Cron Jobs で有効か、
+     `CRON_SECRET` が変わっていないかを確認してください。
+2. ログが流れてしまったときは `GET /api/cron/notta?key=<CRON_SECRET>&dry=2` で照合状況を、
+   `GET /api/cron/notta?key=<CRON_SECRET>` で実際の取り込みを手動で実行し、応答の `details` を見てください。
+3. 面談の多い日は `status: partial` になり翌日に持ち越します（ログの `remaining=N` が持ち越し件数）。
+   未処理分は新しい面談から順に処理するので、直近の面談から先に反映されます。
+   `NOTTA_CONCURRENCY`（既定3）を上げると 1回の実行で処理できる件数が増えます。
+   溜まった分をすぐ消化したいときは `GET /api/cron/notta?key=<CRON_SECRET>` を
+   `status: ok` になるまで数回呼んでください。
+
 ## 運用上の注意
 
-- 1回の cron 実行で処理できるのは数件（1件1分前後）です。面談が多い日は `status: partial` になり、
-  翌日の実行で続きを処理します。溜まる場合は `GET /api/cron/notta?key=<CRON_SECRET>` を手動で呼ぶか、
-  `vercel.json` の実行回数を増やしてください。
+- 1回の cron 実行で着手できるのは約2.5分の間に始められた件数です（1件1分前後、`NOTTA_CONCURRENCY` 件を並行）。
+  面談が多い日は `status: partial` になり、翌日の実行で続きを処理します。溜まる場合は
+  `GET /api/cron/notta?key=<CRON_SECRET>` を手動で呼ぶか、`NOTTA_CONCURRENCY` を上げてください。
 - 生成された議事録は対応履歴の「続きを見る」で全文を確認できます。
