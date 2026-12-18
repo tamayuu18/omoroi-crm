@@ -116,8 +116,11 @@ export async function inferPhase(opts: {
     `--- 記録ここまで ---`,
   ].join('\n')
 
+  // 思考分も max_tokens に含まれるため、JSON 1つ分（数十トークン）でも余裕を持たせる。
+  // 以前は 400 で、思考で上限に達して応答が空（＝「変更なし」扱い）になることがあった。
   const data = await anthropicMessages({
-    max_tokens: 400,
+    max_tokens: 2000,
+    output_config: { effort: 'low' },
     system: buildSystemPrompt(),
     messages: [{ role: 'user', content: user }],
   })

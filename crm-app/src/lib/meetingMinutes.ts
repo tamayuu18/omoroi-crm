@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/prisma'
 import { MINUTES_FIRST_HEADING, MINUTES_RULES, MINUTES_TEMPLATE } from '@/lib/minutesFormat'
 import { anthropicMessages, anthropicText } from '@/lib/anthropic'
+import { CA_OPTIONS } from '@/lib/constants'
 
 export type Extracted = {
   personName: string
@@ -38,35 +39,10 @@ const TOPIC_WORDS =
 const NO_NAME_TITLE =
   /(Google\s*Meet|新しいノート|無題|Untitled|New\s*Recording|名称未設定)/i
 
-/** ファイル名から顧客（求職者）の氏名候補を推定。取れなければ '' を返す。 */
-export function guessNameFromFileName(fileName: string): string {
-  let s = fileName.replace(/\.[a-zA-Z0-9]+$/, '') // 拡張子
-
-  // 末尾の " - 2026-07-25 10:19:35" を丸ごと落とす
-  s = s.replace(
-    /\s*[-–—ー]\s*\d{4}[-/年.]\d{1,2}[-/月.]\d{1,2}日?(\s+\d{1,2}[:：]\d{2}([:：]\d{2})?)?\s*$/,
-    ' '
-  )
-  // 残った日付・時刻
-  s = s.replace(/\d{4}[-/年.]?\d{1,2}[-/月.]?\d{1,2}日?/g, ' ')
-  s = s.replace(/\d{1,2}[:：]\d{2}([:：]\d{2})?/g, ' ')
-  // 括弧書き（（2回目）など）
-  s = s.replace(/[（(【[｛{].*?[)）】\]｝}]/g, ' ')
-  s = s.replace(/[　\s]+/g, ' ').trim()
-
-  if (!s) return ''
-  if (NO_NAME_TITLE.test(s)) return ''
-
-  // 顧客名は「コロンのあと」→ 無ければ「スラッシュのあと」に来る
-  let seg = s
-  const colon = Math.max(seg.lastIndexOf(':'), seg.lastIndexOf('：'))
-  if (colon >= 0 && seg.slice(colon + 1).trim()) {
-    seg = seg.slice(colon + 1)
-  } else {
-    const slash = Math.max(seg.lastIndexOf('/'), seg.lastIndexOf('／'))
-    if (slash >= 0 && seg.slice(slash + 1).trim()) seg = seg.slice(slash + 1)
-  }
-  seg = seg.trim()
+/** 氏名候補の文字列から敬称・用件語・記号を落として氏名だけにする */
+function cleanNameSegment(seg: string): string {
+  seg = seg.replace(/[　\s]+/g, ' ').trim()
+  if (!seg) return ''
 
   // 敬称が付いていれば、その手前までが氏名（例: 山岸さん2回目面談 → 山岸）
   const hon = seg.search(/(様|さん|氏|くん|君|ちゃん)/)
@@ -84,13 +60,110 @@ export function guessNameFromFileName(fileName: string): string {
     .trim()
 
   // 数字だけ／英数字だけのトークンは氏名ではないので落とす
-  seg = seg
+  return seg
     .split(' ')
     .filter((t) => t && !/^[0-9a-zA-Z]+$/.test(t))
     .join(' ')
     .trim()
+}
 
+/** CA（担当者）の氏名、またはその姓とみなせる文字列か（例: 長谷川璃空／長谷川／岩田） */
+function looksLikeCaName(s: string): boolean {
+  const n = normNameForCa(s)
+  if (!n) return false
+  return CA_OPTIONS.some((ca) => {
+    const c = normNameForCa(ca)
+    return c === n || (n.length >= 2 && c.startsWith(n))
+  })
+}
+function normNameForCa(s: string): string {
+  return (s || '').replace(/[　\s]+/g, '').replace(/[（(【\[].*?[)）】\]]/g, '')
+}
+
+/** 先頭のトークンがCA名なら取り除く（例: 長谷川 桑田京香 → 桑田京香） */
+function stripLeadingCa(seg: string): string {
+  const tokens = seg.trim().split(' ').filter(Boolean)
+  if (tokens.length >= 2 && looksLikeCaName(tokens[0])) return tokens.slice(1).join(' ')
   return seg
+}
+
+/**
+ * ファイル名から顧客（求職者）の氏名候補を、確からしい順にすべて返す。
+ *
+ * 1. 従来の推定（コロンのあと → スラッシュのあと → 全体）
+ * 2. 先頭にCA名が付いているときは、それを除いた残り（例: 長谷川　桑田京香さん → 桑田京香）
+ * 3. スラッシュの前（例: 岩越さん 書類完成/方向性擦り合わせ面談 → 岩越）
+ * 4. 括弧の中（例: MTG予約スケジュール (五十嵐寛記) → 五十嵐寛記）
+ *
+ * 2〜4 は補助的な候補なので、CA名（またはその姓）とみなせるものは入れない。
+ * 「岩田/前田杏奈さん」の前田杏奈がCRMに無いとき、スラッシュの前の「岩田」で
+ * 別の顧客（岩田○○）に誤って紐づくのを防ぐため。
+ */
+export function guessNameCandidatesFromFileName(fileName: string): string[] {
+  let s = fileName.replace(/\.[a-zA-Z0-9]+$/, '') // 拡張子
+
+  // 末尾の " - 2026-07-25 10:19:35" を丸ごと落とす
+  s = s.replace(
+    /\s*[-–—ー]\s*\d{4}[-/年.]\d{1,2}[-/月.]\d{1,2}日?(\s+\d{1,2}[:：]\d{2}([:：]\d{2})?)?\s*$/,
+    ' '
+  )
+  // 残った日付・時刻
+  s = s.replace(/\d{4}[-/年.]?\d{1,2}[-/月.]?\d{1,2}日?/g, ' ')
+  s = s.replace(/\d{1,2}[:：]\d{2}([:：]\d{2})?/g, ' ')
+  // 括弧書き（（2回目）など）は本体から外し、中身は補助候補として取っておく
+  const brackets: string[] = []
+  s = s.replace(/[（(【[｛{](.*?)[)）】\]｝}]/g, (_m, inner: string) => {
+    brackets.push(inner)
+    return ' '
+  })
+  s = s.replace(/[　\s]+/g, ' ').trim()
+
+  const out: string[] = []
+  const add = (v: string, aux: boolean) => {
+    const t = v.trim()
+    if (!t || out.includes(t)) return
+    if (aux && looksLikeCaName(t)) return
+    out.push(t)
+  }
+
+  if (!s) return out
+  if (NO_NAME_TITLE.test(s)) return out
+
+  // 顧客名は「コロンのあと」→ 無ければ「スラッシュのあと」に来る
+  let seg = s
+  let slash = -1
+  const colon = Math.max(seg.lastIndexOf(':'), seg.lastIndexOf('：'))
+  if (colon >= 0 && seg.slice(colon + 1).trim()) {
+    seg = seg.slice(colon + 1)
+  } else {
+    slash = Math.max(seg.lastIndexOf('/'), seg.lastIndexOf('／'))
+    if (slash >= 0 && seg.slice(slash + 1).trim()) seg = seg.slice(slash + 1)
+  }
+  seg = seg.trim()
+
+  add(cleanNameSegment(seg), false)
+
+  const stripped = stripLeadingCa(seg)
+  if (stripped !== seg) add(cleanNameSegment(stripped), true)
+
+  if (slash >= 0) add(cleanNameSegment(s.slice(0, slash)), true)
+
+  // 括弧の中（アカウント種別や注記ではなく氏名らしいものだけ）
+  for (const b of brackets) {
+    const v = cleanNameSegment(b)
+    if (!v || BRACKET_NOISE.test(v)) continue
+    add(v, true)
+  }
+
+  return out
+}
+
+/** 括弧の中身のうち氏名ではない注記（「（社用）」「【社外】」など） */
+const BRACKET_NOISE = /^(社用|社外|社内|個人|仮|再|延期|録音|メモ|重要|急ぎ)$/
+
+/** ファイル名から顧客（求職者）の氏名候補を推定。取れなければ '' を返す。 */
+export function guessNameFromFileName(fileName: string): string {
+  return guessNameCandidatesFromFileName(fileName)[0] || ''
 }
 
 /* ------------------------------------------------------------------ *
@@ -236,6 +309,11 @@ export type MatchResult = {
   name: string
   /** 未照合・あいまいなときの理由 */
   note?: string
+  /**
+   * 氏名候補に該当しそうな顧客が複数いて絞り込めなかった（姓だけ・同姓同名）。
+   * 本文から拾ったフルネーム・メール・電話で照合し直せば特定できる可能性がある。
+   */
+  ambiguous?: boolean
 }
 
 /**
@@ -255,10 +333,10 @@ export async function matchCustomerDetailed(
   const email = (ex.email || '').trim().toLowerCase()
   const phone = normPhone(ex.phone || '')
 
-  // ファイル名から取れた氏名を最優先。取れなければLLMが本文から拾った氏名。
-  const fromFile = guessNameFromFileName(fileName)
+  // ファイル名から取れた氏名候補を確からしい順に、最後にLLMが本文から拾った氏名。
+  const fromFile = guessNameCandidatesFromFileName(fileName)
   const fromBody = (ex.personName || '').trim()
-  const name = fromFile || fromBody
+  const name = fromFile[0] || fromBody
   const pick = (c: IndexedCustomer): CustomerLite => ({ id: c.id, name: c.name, ca: c.ca })
 
   if (email) {
@@ -274,14 +352,22 @@ export async function matchCustomerDetailed(
     if (hit) return { customer: pick(hit), by: 'phone', name }
   }
 
-  for (const cand of [name, fromBody].filter(Boolean)) {
+  // 候補を順に試す。複数ヒットで絞れなかった候補は理由を控えて次の候補へ進み、
+  // どれでも特定できなければ最初の理由を返す。
+  let firstNote = ''
+  let ambiguous = false
+  const seen = new Set<string>()
+  for (const cand of [...fromFile, fromBody].filter(Boolean)) {
     const n = normName(cand)
-    if (n.length < 2) continue
+    if (n.length < 2 || seen.has(n)) continue
+    seen.add(n)
 
     const exact = list.filter((c) => c.norm === n)
     if (exact.length === 1) return { customer: pick(exact[0]), by: 'name', name: cand }
     if (exact.length > 1) {
-      return { customer: null, by: 'none', name: cand, note: `同名の顧客が${exact.length}件あります` }
+      ambiguous = true
+      firstNote ||= `同名の顧客が${exact.length}件あります`
+      continue
     }
 
     // 姓だけ拾えたケース（例: 山岸 → 山岸太郎）
@@ -290,12 +376,8 @@ export async function matchCustomerDetailed(
     )
     if (partial.length === 1) return { customer: pick(partial[0]), by: 'name-prefix', name: cand }
     if (partial.length > 1) {
-      return {
-        customer: null,
-        by: 'none',
-        name: cand,
-        note: `候補が${partial.length}件（${partial.slice(0, 5).map((c) => c.name).join('・')}）。姓だけでは特定できません`,
-      }
+      ambiguous = true
+      firstNote ||= `候補が${partial.length}件（${partial.slice(0, 5).map((c) => c.name).join('・')}）。姓だけでは特定できません`
     }
   }
 
@@ -303,7 +385,8 @@ export async function matchCustomerDetailed(
     customer: null,
     by: 'none',
     name,
-    note: name ? 'CRMに該当の顧客が見つかりません' : 'ファイル名から氏名を取得できません',
+    note: firstNote || (name ? 'CRMに該当の顧客が見つかりません' : 'ファイル名から氏名を取得できません'),
+    ...(ambiguous ? { ambiguous: true } : {}),
   }
 }
 
@@ -324,8 +407,12 @@ export async function matchCustomer(ex: Extracted, fileName: string, index?: Ind
 /** 文字起こしをAIに渡す上限文字数（環境変数で変更可） */
 const MAX_INPUT_CHARS = Number(process.env.MINUTES_MAX_INPUT_CHARS || 150_000)
 
-/** 議事録本文の出力上限トークン。詳細議事録（数千字）が収まる余裕を持たせる */
-const MAX_OUTPUT_TOKENS = Number(process.env.MINUTES_MAX_OUTPUT_TOKENS || 8000)
+/**
+ * 議事録本文の出力上限トークン。詳細議事録（数千字）に加えて、モデルの思考分も
+ * ここから消費されるため余裕を持たせる（8000 では思考だけで上限に達し、本文が
+ * 空のまま終わる文字起こしがあった）。
+ */
+const MAX_OUTPUT_TOKENS = Number(process.env.MINUTES_MAX_OUTPUT_TOKENS || 16000)
 
 type Meta = {
   personName?: string
@@ -455,6 +542,9 @@ export async function generateMinutes(fileName: string, docText: string): Promis
 
   const data = await anthropicMessages({
     max_tokens: MAX_OUTPUT_TOKENS,
+    // 文字起こしを雛形に沿って整理する定型タスクなので、深く考えさせない
+    // （思考が長いほど max_tokens を食い、本文が途中で切れる・空になる）
+    output_config: { effort: 'low' },
     system,
     messages: [{ role: 'user', content: user.join('\n') }],
   })
