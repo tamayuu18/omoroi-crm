@@ -27,6 +27,12 @@ type MessagesBody = {
   max_tokens: number
   system?: string
   messages: { role: 'user' | 'assistant'; content: string }[]
+  /**
+   * 推論の深さ。現行モデルは既定で「考えてから答える」動作になり、その思考分も
+   * max_tokens を消費する。長い文字起こしでは思考だけで上限に達して本文が空に
+   * なることがあるため、議事録整形のような定型タスクでは 'low' を指定する。
+   */
+  output_config?: { effort: 'low' | 'medium' | 'high' }
 }
 
 /** 同じ実行の中で何度も同じ警告を出さないためのフラグ */
