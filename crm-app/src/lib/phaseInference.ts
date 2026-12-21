@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/prisma'
 import { updateCustomer } from '@/lib/db'
 import { normalizeCa } from '@/lib/ca'
+import { anthropicMessages, anthropicText } from '@/lib/anthropic'
 import {
   PHASE_PIPELINE_ORDER,
   PHASE_AUTO_LOCKED,
@@ -37,8 +38,7 @@ export type PhaseOutcome = {
   reason: string          // 適用しなかった理由 / 適用した根拠（ログ・cron応答用）
 }
 
-// 議事録生成と同じ設定を使う（モデルは環境変数で差し替え可能）
-const ANTHROPIC_MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-5'
+// 議事録生成と同じ設定（src/lib/anthropic.ts）でAPIを呼ぶ
 const MAX_INPUT_CHARS = 20000
 
 export function isPhaseAutoUpdateEnabled(): boolean {
@@ -104,8 +104,6 @@ export async function inferPhase(opts: {
   text: string
   context?: string
 }): Promise<PhaseSuggestion> {
-  const apiKey = process.env.ANTHROPIC_API_KEY
-  if (!apiKey) throw new Error('ANTHROPIC_API_KEY が未設定です')
 
   const text = opts.text.length > MAX_INPUT_CHARS ? opts.text.slice(0, MAX_INPUT_CHARS) : opts.text
   const user = [
@@ -118,29 +116,15 @@ export async function inferPhase(opts: {
     `--- 記録ここまで ---`,
   ].join('\n')
 
-  const res = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-api-key': apiKey,
-      'anthropic-version': '2023-06-01',
-    },
-    body: JSON.stringify({
-      model: ANTHROPIC_MODEL,
-      max_tokens: 400,
-      system: buildSystemPrompt(),
-      messages: [{ role: 'user', content: user }],
-    }),
+  // 思考分も max_tokens に含まれるため、JSON 1つ分（数十トークン）でも余裕を持たせる。
+  // 以前は 400 で、思考で上限に達して応答が空（＝「変更なし」扱い）になることがあった。
+  const data = await anthropicMessages({
+    max_tokens: 2000,
+    output_config: { effort: 'low' },
+    system: buildSystemPrompt(),
+    messages: [{ role: 'user', content: user }],
   })
-  if (!res.ok) {
-    throw new Error(`Anthropic API error: ${res.status} ${await res.text()}`)
-  }
-  const data = (await res.json()) as { content?: { type?: string; text?: string }[] }
-  const out = (data.content || [])
-    .filter((b) => b?.type === 'text')
-    .map((b) => b.text || '')
-    .join('')
-    .trim()
+  const out = anthropicText(data)
   return parseSuggestion(out)
 }
 

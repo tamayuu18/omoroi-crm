@@ -19,6 +19,7 @@ import { ProposalSection } from '@/components/ProposalSection'
 import { LineLinkSection } from '@/components/LineLinkSection'
 import { LineChatTab, filterLineHistory, isLineMessageHistory } from '@/components/LineChatTab'
 import { cn, calcAge, normalizeBirthDate } from '@/lib/utils'
+import { parseHearingText, HEARING_FIELD_LABELS, type ParsedHearing } from '@/lib/hearingSheet'
 import { buildLeadTime, isFirstInterviewHeld } from '@/lib/leadTime'
 
 function fmt(d: Date | string | null | undefined) {
@@ -335,6 +336,7 @@ function EditInfoModal({ customer, onClose, onUpdate }: ModalProps) {
           <Row label="流入元">
             <select value={form.inflow} onChange={f('inflow')} className={inp}>
               <option value="">— 選択 —</option>
+              {form.inflow && !INFLOW_OPTIONS.includes(form.inflow) && <option value={form.inflow}>{form.inflow}</option>}
               {INFLOW_OPTIONS.map(o => <option key={o} value={o}>{o}</option>)}
             </select>
           </Row>
@@ -351,6 +353,7 @@ function EditInfoModal({ customer, onClose, onUpdate }: ModalProps) {
           <Row label="希望勤務地">
             <select value={form.hopeArea} onChange={f('hopeArea')} className={inp}>
               <option value="">— 選択 —</option>
+              {form.hopeArea && !PREF_OPTIONS.includes(form.hopeArea) && <option value={form.hopeArea}>{form.hopeArea}</option>}
               {PREF_OPTIONS.map(o => <option key={o} value={o}>{o}</option>)}
             </select>
           </Row>
@@ -381,105 +384,89 @@ function EditInfoModal({ customer, onClose, onUpdate }: ModalProps) {
   )
 }
 
-// Lreachヒアリングメモのパーサー
-function parseLreachText(text: string): Record<string, string> {
-  const fieldMap: [RegExp, string][] = [
-    [/^(名前|氏名)\s*[：:]\s*(.+)/, 'name'],
-    [/^(ふりがな|フリガナ)\s*[：:]\s*(.+)/, 'kana'],
-    [/^性別\s*[：:]\s*(.+)/, 'gender'],
-    [/^生年月日\s*[：:]\s*(.+)/, 'birthDate'],
-    [/^(最終学歴|学歴)\s*[：:]\s*(.+)/, 'education'],
-    [/^(電話番号|TEL|Tel)\s*[：:]\s*(.+)/, 'phone'],
-    [/^(アドレス|メール|メールアドレス|email)\s*[：:]\s*(.+)/i, 'email'],
-    [/^(所在地|住所|居住地)\s*[：:]\s*(.+)/, 'area'],
-    [/^希望勤務地\s*[：:]\s*(.+)/, 'hopeArea'],
-    [/^(現在の職種|現職種|現職職種|職種)\s*[：:]\s*(.+)/, 'job'],
-    [/^(現職企業|会社名|企業名|現勤務先)\s*[：:]\s*(.+)/, 'company'],
-    [/^(現在年収|現在の年収|年収)\s*[：:]\s*(.+)/, 'salary'],
-    [/^希望年収\s*[：:]\s*(.+)/, 'hopeSalary'],
-    [/^希望職種\s*[：:]\s*(.+)/, 'hopeJob'],
-    [/^(転職希望時期|転職時期|希望転職時期)\s*[：:]\s*(.+)/, 'timing'],
-  ]
-  const result: Record<string, string> = {}
-  for (const line of text.split('\n')) {
-    const trimmed = line.trim()
-    for (const [pattern, field] of fieldMap) {
-      const m = trimmed.match(pattern)
-      if (m) {
-        result[field] = (m[2] ?? m[1]).trim()
-        break
-      }
-    }
-  }
-  // 年収の「万円」「万」を除去して数値のみに
-  if (result.salary) result.salary = result.salary.replace(/万円?/, '').trim()
-  if (result.hopeSalary) result.hopeSalary = result.hopeSalary.replace(/万円?/, '').trim()
-  // 生年月日を正規化し、年齢を自動算出
-  if (result.birthDate) {
-    const normalized = normalizeBirthDate(result.birthDate)
-    if (normalized) {
-      result.birthDate = normalized
-      const age = calcAge(normalized)
-      if (age) result.age = age
-    } else {
-      delete result.birthDate
-    }
-  }
-  return result
-}
-
-const FIELD_LABELS: Record<string, string> = {
-  name: '氏名', kana: 'フリガナ', gender: '性別', birthDate: '生年月日', age: '年齢',
-  education: '最終学歴', phone: '電話番号', email: 'メール',
-  area: '居住地', hopeArea: '希望勤務地', job: '現職職種', company: '現職企業',
-  salary: '現在年収（万円）', hopeSalary: '希望年収（万円）', hopeJob: '希望職種', timing: '転職希望時期',
-}
-
-// ========== Lreach Import Modal ==========
-function LreachImportModal({ customer, onClose, onUpdate }: ModalProps) {
+// ========== ヒアリング取込 Modal（Lreachメモ / 面談ヒアリングシート） ==========
+function HearingImportModal({ customer, onClose, onUpdate }: ModalProps) {
   const [text, setText] = useState('')
-  const [parsed, setParsed] = useState<Record<string, string> | null>(null)
+  const [parsed, setParsed] = useState<ParsedHearing | null>(null)
+  const [fields, setFields] = useState<Record<string, string>>({})
+  const [saveMemo, setSaveMemo] = useState(true)
   const [loading, setLoading] = useState(false)
 
   function handleParse() {
-    const result = parseLreachText(text)
-    if (Object.keys(result).length === 0) {
-      alert('フィールドを読み取れませんでした。Lreachのヒアリングメモをそのまま貼り付けてください。')
+    const result = parseHearingText(text)
+    if (Object.keys(result.fields).length === 0 && !result.memo) {
+      alert('内容を読み取れませんでした。Lreachのヒアリングメモ、または「時期：」「年齢：」などの基本情報と「◼︎見出し」付きのヒアリングシートをそのまま貼り付けてください。')
       return
     }
     setParsed(result)
+    setFields(result.fields)
+    setSaveMemo(!!result.memo)
   }
 
   async function handleSave() {
     if (!parsed) return
+    // 空にした項目は更新しない
+    const patch = Object.fromEntries(Object.entries(fields).filter(([, v]) => v.trim() !== ''))
     setLoading(true)
     try {
-      await fetch(`/api/customers/${customer.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(parsed),
-      })
+      if (Object.keys(patch).length > 0) {
+        const res = await fetch(`/api/customers/${customer.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch),
+        })
+        if (!res.ok) {
+          alert('顧客情報の更新に失敗しました')
+          return
+        }
+      }
+      if (saveMemo && parsed.memo) {
+        const res = await fetch('/api/history', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            customerId: customer.id,
+            name: customer.name,
+            ca: customer.ca,
+            date: new Date().toISOString().split('T')[0],
+            type: '面談',
+            result: 'ヒアリングシート取込',
+            content: parsed.memo,
+            nextContent: '',
+            nextDeadline: '',
+          }),
+        })
+        if (!res.ok) {
+          alert('ヒアリング内容の対応履歴への保存に失敗しました')
+          return
+        }
+      }
       onUpdate()
       onClose()
     } finally { setLoading(false) }
   }
 
+  const fieldKeys = Object.keys(fields)
+
   return (
     <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto">
         <div className="p-5 border-b flex items-center justify-between sticky top-0 bg-white">
-          <h2 className="text-lg font-bold">Lreach情報を取込</h2>
+          <h2 className="text-lg font-bold">ヒアリング情報を取込</h2>
           <button onClick={onClose} className="text-gray-400 hover:text-gray-600"><X size={20} /></button>
         </div>
 
         {!parsed ? (
           <div className="p-5 space-y-3">
-            <p className="text-sm text-gray-500">Lreachのヒアリングメモをそのまま貼り付けてください。</p>
+            <p className="text-sm text-gray-500">
+              Lreachのヒアリングメモ、または面談のヒアリングシート（「時期：」「年齢：」などの基本情報と「◼︎転職活動の状況」のような見出し付きメモ）をそのまま貼り付けてください。
+              基本情報は顧客項目に、見出し付きのメモは対応履歴（面談）に保存します。
+            </p>
             <textarea
               value={text}
               onChange={e => setText(e.target.value)}
-              rows={14}
-              placeholder={'名前 ： 山田 太郎\nふりがな ： やまだ たろう\n電話番号 ： 09012345678\nアドレス ： example@gmail.com\n...'}
+              rows={16}
+              placeholder={'時期：すぐにでも\n年齢：25歳\n状況：契約・派遣社員\n学歴：専門・短大・高専卒\n勤務地：京都府、大阪府\n\n◼︎転職活動の状況\n・履歴書・職務経歴書を修正中…\n┗現職を来年1月まで勤めて…\n\n◼︎転職における希望条件等\n・希望年収は350万円以上。\n\n（または Lreach のメモ）\n名前 ： 山田 太郎\n電話番号 ： 09012345678\n...'}
               className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"
             />
             <div className="flex gap-2 justify-end">
@@ -491,23 +478,46 @@ function LreachImportModal({ customer, onClose, onUpdate }: ModalProps) {
             </div>
           </div>
         ) : (
-          <div className="p-5 space-y-3">
-            <p className="text-sm text-gray-600 font-medium">以下の内容で顧客情報を上書きします:</p>
-            <div className="border rounded-lg overflow-hidden text-sm">
-              {Object.entries(parsed).map(([key, val]) => (
-                <div key={key} className="flex border-b last:border-b-0">
-                  <span className="w-36 shrink-0 bg-gray-50 px-3 py-2 text-gray-500 text-xs font-medium border-r">
-                    {FIELD_LABELS[key] ?? key}
-                  </span>
-                  <span className="px-3 py-2 text-gray-800 flex-1">{val}</span>
+          <div className="p-5 space-y-4">
+            {fieldKeys.length > 0 ? (
+              <div className="space-y-2">
+                <p className="text-sm text-gray-600 font-medium">以下の内容で顧客情報を上書きします（修正できます。空にした項目は更新しません）:</p>
+                <div className="border rounded-lg overflow-hidden text-sm">
+                  {fieldKeys.map(key => (
+                    <div key={key} className="flex border-b last:border-b-0 items-stretch">
+                      <span className="w-36 shrink-0 bg-gray-50 px-3 py-2 text-gray-500 text-xs font-medium border-r flex items-center">
+                        {HEARING_FIELD_LABELS[key] ?? key}
+                      </span>
+                      <input
+                        value={fields[key]}
+                        onChange={e => setFields(f => ({ ...f, [key]: e.target.value }))}
+                        className="px-3 py-2 text-gray-800 flex-1 focus:outline-none focus:bg-blue-50"
+                      />
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
+              </div>
+            ) : (
+              <p className="text-sm text-gray-500">顧客項目に反映できる基本情報はありませんでした。</p>
+            )}
+
+            {parsed.memo && (
+              <div className="space-y-2">
+                <label className="flex items-center gap-2 text-sm text-gray-700 font-medium">
+                  <input type="checkbox" checked={saveMemo} onChange={e => setSaveMemo(e.target.checked)} />
+                  ヒアリング内容を対応履歴（面談）として保存する
+                </label>
+                <pre className="border rounded-lg bg-gray-50 p-3 text-xs text-gray-700 whitespace-pre-wrap max-h-64 overflow-y-auto font-sans">
+                  {parsed.memo}
+                </pre>
+              </div>
+            )}
+
             <div className="flex gap-2 justify-end">
               <button onClick={() => setParsed(null)} className="px-4 py-2 text-sm text-gray-600 hover:bg-gray-100 rounded-lg">戻る</button>
-              <button onClick={handleSave} disabled={loading}
+              <button onClick={handleSave} disabled={loading || (fieldKeys.length === 0 && !(saveMemo && parsed.memo))}
                 className="px-4 py-2 text-sm bg-[#0070D2] text-white rounded-lg disabled:opacity-50">
-                {loading ? '更新中...' : '更新する'}
+                {loading ? '保存中...' : '保存する'}
               </button>
             </div>
           </div>
@@ -1022,7 +1032,7 @@ export function CustomerDetailClient({ customerId }: { customerId: string }) {
   const [showEditModal, setShowEditModal] = useState(false)
   const [showTaskModal, setShowTaskModal] = useState(false)
   const [showMeetingModal, setShowMeetingModal] = useState(false)
-  const [showLreachModal, setShowLreachModal] = useState(false)
+  const [showHearingModal, setShowHearingModal] = useState(false)
   const [editingRecommendation, setEditingRecommendation] = useState(false)
   const [recommendationText, setRecommendationText] = useState('')
 
@@ -1176,9 +1186,9 @@ export function CustomerDetailClient({ customerId }: { customerId: string }) {
               className="flex items-center gap-1.5 px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-lg text-sm hover:bg-gray-50 transition-colors">
               <Clock size={14} />対応記録を追加
             </button>
-            <button onClick={() => setShowLreachModal(true)}
+            <button onClick={() => setShowHearingModal(true)}
               className="flex items-center gap-1.5 px-3 py-2 bg-white border border-green-300 text-green-700 rounded-lg text-sm hover:bg-green-50 transition-colors">
-              <Download size={14} />Lreach取込
+              <Download size={14} />ヒアリング取込
             </button>
             <button onClick={handleDelete}
               className="flex items-center gap-1.5 px-3 py-2 bg-white border border-red-300 text-red-600 rounded-lg text-sm hover:bg-red-50 transition-colors">
@@ -1441,7 +1451,7 @@ export function CustomerDetailClient({ customerId }: { customerId: string }) {
       {showEditModal && <EditInfoModal customer={customer} onClose={() => setShowEditModal(false)} onUpdate={fetchAll} />}
       {showTaskModal && <AddTaskModal customer={customer} onClose={() => setShowTaskModal(false)} onUpdate={fetchAll} />}
       {showMeetingModal && <AddMeetingModal customer={customer} onClose={() => setShowMeetingModal(false)} onUpdate={fetchAll} />}
-      {showLreachModal && <LreachImportModal customer={customer} onClose={() => setShowLreachModal(false)} onUpdate={fetchAll} />}
+      {showHearingModal && <HearingImportModal customer={customer} onClose={() => setShowHearingModal(false)} onUpdate={fetchAll} />}
     </div>
   )
 }
