@@ -216,10 +216,50 @@ function scrapeCircus(html: string, url: string): JobDraft {
   const fee = feeText.match(/(\d+(?:\.\d+)?)\s*[%％]/)
   if (fee) draft.feeRate = `${fee[1]}%`
 
-  // 上で拾わなかった記載（勤務時間・休日・福利厚生・選考・企業情報など）も残さず載せる
-  appendOtherSection(draft, collectLeafTexts(pageProps.publicJob, CIRCUS_LABELS))
+  // 上で拾わなかった記載（勤務時間・休日・福利厚生・選考・企業情報など）も残さず載せる。
+  // 福利厚生・休日・特徴などは master のID番号で入っていることがあるので、先に名称へ戻す
+  appendOtherSection(draft, collectLeafTexts(resolveMasterIds(pageProps.publicJob, master), CIRCUS_LABELS))
 
   return draft
+}
+
+// master（{ welfares: { items: [{id, name}] }, ... }）を使い、求人JSON内のID番号（数値・数値配列）を名称に置き換える。
+// キーは master のキーと同名、または単数/複数形・末尾 Id(s) の違いまで許容する（welfare → welfares, welfareIds → welfares）
+function resolveMasterIds(obj: unknown, master: unknown): unknown {
+  const m = asObj(master)
+  if (!m) return obj
+  const maps = new Map<string, Map<number, string>>()
+  for (const [k, v] of Object.entries(m)) {
+    const flat = flattenMaster((Array.isArray(v) ? { items: v } : asObj(v)) as { items?: MasterNode[] } | undefined)
+    if (flat.size) maps.set(k.toLowerCase(), flat)
+  }
+  const findMap = (key: string): Map<number, string> | undefined => {
+    const base = key.replace(/Ids?$/, '').replace(/_ids?$/, '').toLowerCase()
+    const cands = [base, `${base}s`, base.replace(/s$/, ''), base.replace(/ies$/, 'y'), `${base.replace(/y$/, '')}ies`, `${base}es`]
+    for (const c of cands) { const found = maps.get(c); if (found) return found }
+    return undefined
+  }
+  const seen = new Set<object>()
+  const walk = (v: unknown): unknown => {
+    if (v == null || typeof v !== 'object') return v
+    if (seen.has(v)) return undefined
+    seen.add(v)
+    if (Array.isArray(v)) return v.map(walk)
+    const out: Record<string, unknown> = {}
+    for (const [k, x] of Object.entries(v)) {
+      const ids = typeof x === 'number' ? [x] : Array.isArray(x) && x.length && x.every(n => typeof n === 'number') ? (x as number[]) : undefined
+      const map = ids ? findMap(k) : undefined
+      if (ids && map) {
+        const names = ids.map(id => map.get(id)).filter((n): n is string => !!n)
+        // 名称に戻せたものは Id(s) を除いたキーで持つ（ID扱いで除外されないように）
+        out[names.length ? k.replace(/Ids?$/, '').replace(/_ids?$/, '') : k] = names.length ? names.join('・') : x
+      } else {
+        out[k] = walk(x)
+      }
+    }
+    return out
+  }
+  return walk(obj)
 }
 
 // サーカスの求人JSONのキー → 見出し（判明しているもの。無いキーは経路をそのまま見出しにする）
@@ -231,6 +271,11 @@ const CIRCUS_LABELS: Record<string, string> = {
   salaryDetail: '給与詳細', trialPeriod: '試用期間', smokingPolicy: '受動喫煙対策', recruitmentBackground: '募集背景',
   description: '説明', remarks: '備考', note: '備考', industry: '業種', numberOfEmployees: '従業員数', capital: '資本金',
   established: '設立', representative: '代表者', address: '所在地', businessDescription: '事業内容', homepage: 'ホームページ',
+  welfares: '福利厚生', welfare: '福利厚生', jobWelfares: '福利厚生', features: '特徴', feature: '特徴', jobFeatures: '特徴',
+  holidayTypes: '休日', holidayType: '休日', holiday: '休日',
+  industries: '業種', occupations: '職種分類', jobCategories: '職種分類', jobTypes: '職種分類', workStyles: '働き方',
+  employmentTypes: '雇用形態', prefectures: '都道府県', 'job.addresses.prefecture': '勤務地（都道府県）',
+  ages: '年齢', genders: '性別', educations: '学歴', languages: '語学', qualifications: '資格',
 }
 
 // ===== ジョビンズ =====
