@@ -271,7 +271,7 @@ const CIRCUS_LABELS: Record<string, string> = {
   salaryDetail: '給与詳細', trialPeriod: '試用期間', smokingPolicy: '受動喫煙対策', recruitmentBackground: '募集背景',
   description: '説明', remarks: '備考', note: '備考', industry: '業種', numberOfEmployees: '従業員数', capital: '資本金',
   established: '設立', representative: '代表者', address: '所在地', businessDescription: '事業内容', homepage: 'ホームページ',
-  welfares: '福利厚生', welfare: '福利厚生', jobWelfares: '福利厚生', features: '特徴', feature: '特徴', jobFeatures: '特徴',
+  welfares: '福利厚生', jobWelfares: '福利厚生', features: '特徴', feature: '特徴', jobFeatures: '特徴',
   holidayTypes: '休日', holidayType: '休日', holiday: '休日',
   industries: '業種', occupations: '職種分類', jobCategories: '職種分類', jobTypes: '職種分類', workStyles: '働き方',
   employmentTypes: '雇用形態', prefectures: '都道府県', 'job.addresses.prefecture': '勤務地（都道府県）',
