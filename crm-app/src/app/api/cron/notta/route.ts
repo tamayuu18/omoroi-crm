@@ -47,6 +47,9 @@ export const maxDuration = 300 // 秒
  *
  * 未処理のドキュメントは新しい面談から順に処理し、時間切れになった分は翌日の実行に
  * 持ち越します（NOTTA_CONCURRENCY 件を並行して処理。既定3、最大8）。
+ * ファイル名から顧客を特定できないもの（氏名が無い・姓だけで同姓が複数）は、本文から
+ * AIが拾ったフルネーム・メール・電話で照合し直します。作成から NOTTA_DEFERRED_MAX_AGE_DAYS
+ * 日（既定14）を過ぎたものは本文照合を行わず未照合として報告だけします。
  *
  * 通常の実行でも、新しいドキュメントの取り込みが終わって時間が残っていれば、
  * 詳細議事録になっていない過去の履歴（文字起こしのまま・要約のまま）を
@@ -274,9 +277,38 @@ export async function GET(req: NextRequest) {
   // ファイル名に氏名があるのに該当者がいないものは、ここで未照合として報告のみ。
   // 以前は作成日順に全件を順番に処理していたため、照合できない古いファイルの
   // AI処理に時間を使い切り、新しい面談に処理が届かず記録漏れが起きていた。
-  type Target = { doc: (typeof docs)[number]; customer: { id: string; name: string; ca: string | null } | null; by: string }
+  type Target = {
+    doc: (typeof docs)[number]
+    customer: { id: string; name: string; ca: string | null } | null
+    by: string
+    /** 本文からの照合に回した理由（ファイル名に氏名が無い／姓だけで複数候補 など） */
+    why?: string
+  }
   const primary: Target[] = []
   const deferred: Target[] = []
+
+  // ファイル名から顧客を特定できないドキュメント（氏名が無い・姓だけで同姓が複数）は、
+  // 本文をAIで読んでフルネーム・メール・電話で照合し直す。ただし古いものまで毎晩
+  // やり直すと時間を使い切るので、作成から一定日数を過ぎたものは諦めて報告だけにする。
+  const deferredMaxAgeDays = Math.max(0, Number(process.env.NOTTA_DEFERRED_MAX_AGE_DAYS || 14))
+  const deferredCutoff = Date.now() - deferredMaxAgeDays * 24 * 60 * 60 * 1000
+  const tooOldForBodyMatch = (doc: (typeof docs)[number]) => {
+    const t = Date.parse(doc.createdTime || '')
+    return Number.isFinite(t) && t < deferredCutoff
+  }
+  const deferOrReport = (doc: (typeof docs)[number], guessedName: string, why: string) => {
+    if (tooOldForBodyMatch(doc)) {
+      notMatched++
+      details.push({
+        file: doc.name,
+        matched: false,
+        推定した顧客名: guessedName,
+        note: `${why}（作成から${deferredMaxAgeDays}日以上経過しているため本文からの照合は行いません）`,
+      })
+      return
+    }
+    deferred.push({ doc, customer: null, by: '', why })
+  }
 
   for (const doc of docs) {
     if (done.has(doc.id)) {
@@ -285,11 +317,16 @@ export async function GET(req: NextRequest) {
     }
     const guessed = guessNameFromFileName(doc.name)
     if (!guessed) {
-      deferred.push({ doc, customer: null, by: '' })
+      deferOrReport(doc, '', 'ファイル名から氏名を取得できません')
       continue
     }
     const pre = await matchCustomerDetailed({ personName: guessed, minutes: '' }, doc.name, index)
     if (!pre.customer) {
+      if (pre.ambiguous) {
+        // 例: 「伊藤さん面接対策」で伊藤姓が10人。本文のフルネームで絞り込む
+        deferOrReport(doc, pre.name, pre.note || '姓だけでは特定できません')
+        continue
+      }
       notMatched++
       details.push({
         file: doc.name,
@@ -346,8 +383,8 @@ export async function GET(req: NextRequest) {
           details.push({
             file: doc.name,
             matched: false,
-            推定した顧客名: post.name,
-            ...(post.note ? { note: post.note } : {}),
+            推定した顧客名: post.name || ex.personName || '',
+            note: `本文からも特定できません（${post.note || ''}${t.why ? `／ファイル名: ${t.why}` : ''}）`,
           })
           return
         }
@@ -519,7 +556,7 @@ export async function GET(req: NextRequest) {
     if (d.error) console.error(`[cron/notta] 作り直し失敗: ${d.file || ''}: ${d.error}`)
   }
   console.log(
-    `[cron/notta] status=${summaryJson.status} total=${docs.length} added=${added} notMatched=${notMatched} skipped=${skipped} errored=${errored}${timeLimited ? ` remaining=${remaining}` : ''} rewritten=${rewritten} rewriteErrored=${rewriteErrored}`
+    `[cron/notta] status=${summaryJson.status} total=${docs.length} added=${added} notMatched=${notMatched} skipped=${skipped} errored=${errored} targets=${targets.length}(byName=${primary.length} byBody=${deferred.length}) processed=${processed}${timeLimited ? ` remaining=${remaining}` : ''} rewritten=${rewritten} rewriteErrored=${rewriteErrored}`
   )
 
   return NextResponse.json(summaryJson)
