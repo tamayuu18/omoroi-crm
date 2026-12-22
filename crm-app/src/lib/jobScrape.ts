@@ -299,6 +299,16 @@ const CIRCUS_LABELS: Record<string, string> = {
   organization: '組織構成', team: '配属組織', position: 'ポジション', missions: 'ミッション', mission: 'ミッション',
   attractiveness: '魅力', attraction: '魅力', workStyle: '働き方', remoteWork: 'リモートワーク', sideJob: '副業',
   dressCode: '服装', expectedAnnualSalaryDetail: '想定年収の補足', salaryRemarks: '給与備考', salaryNote: '給与備考',
+  // 実データで確認したキー
+  relocationProbability: '転勤の可能性', 'workHours.start': '勤務時間（開始）', 'workHours.end': '勤務時間（終了）',
+  averageOvertime: '平均残業時間', locationComments: '勤務地の補足', salaryType: '給与形態', frequencyOfBonusPayments: '賞与回数',
+  actualBonusPaymentsLastYear: '昨年度の賞与実績', salaryComments: '給与の補足', vacationSystems: '休暇制度',
+  otherHolidaysAndVacations: 'その他の休日・休暇', otherBenefits: 'その他の福利厚生', benefitComments: '福利厚生の補足',
+  requiredEducation: '必要な学歴', casualInterview: 'カジュアル面談', indoorSmokingPolicy: '受動喫煙対策',
+  corporatePhilosophyAndVision: '企業理念・ビジョン', workAndProjects: '仕事・プロジェクト', payAndBenefits: '給与・待遇',
+  'company.website': 'ホームページ', 'company.address.prefecture': '本社所在地（都道府県）', 'company.address.line1': '本社所在地',
+  'company.address.line2': '本社所在地（建物）', 'company.businessStage': '企業規模', 'company.numberOfEmployee': '従業員数',
+  'company.listedType': '上場区分', 'company.yearOfEstablishment': '設立年', 'company.businessPlan': '事業内容',
 }
 
 // ===== ジョビンズ =====
