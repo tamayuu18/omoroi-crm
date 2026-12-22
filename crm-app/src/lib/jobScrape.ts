@@ -57,14 +57,15 @@ const NOISE_KEY =
 const NUMERIC_CONTENT_KEY = /salary|income|employee|capital|age|holiday|day|hour|year|month|count|number|amount|fee|rate|min|max|bonus|sales|revenue|people|staff/i
 const IMAGE_URL = /\.(png|jpe?g|gif|svg|webp|ico)(\?|$)/i
 
-// JSONを再帰的に辿り、記載内容と思われる葉（文字列・数値）を「キー経路 → 値」で集める。
-// labels に無いキーは経路（配列添字は除く）をそのまま見出しにして、内容を落とさない。
+// JSONを再帰的に辿り、記載内容と思われる葉（文字列・数値）を「見出し → 値」で集める。
+// labels に無いキーは、内部キー名（job.peopleAndCorporateCulture など）を見せても意味が無いので
+// 見出し無しで本文だけ載せる（内容は落とさない）。
 export function collectLeafTexts(
   obj: unknown,
   labels: Record<string, string> = {},
   skipKeys: string[] = [],
-): { label: string; value: string }[] {
-  const out: { label: string; value: string }[] = []
+): { label?: string; value: string }[] {
+  const out: { label?: string; value: string }[] = []
   const byLabel = new Map<string, string[]>()
   const seen = new Set<object>()
   const skip = new Set(skipKeys.map(k => k.toLowerCase()))
@@ -95,14 +96,17 @@ export function collectLeafTexts(
     } else return
     if (!text) return
     const pathKey = path.join('.')
-    const label = labels[pathKey] ?? labels[key] ?? pathKey
-    const arr = byLabel.get(label) ?? []
+    const label = labels[pathKey] ?? labels[key]
+    // 見出しが無いものはキー経路ごとにまとめるが、出力時には見出しを付けない
+    const group = label ?? `\u0000${pathKey}`
+    const arr = byLabel.get(group) ?? []
     if (!arr.includes(text)) arr.push(text)
-    byLabel.set(label, arr)
+    byLabel.set(group, arr)
   }
   walk(obj, [])
-  for (const [label, values] of byLabel) {
+  for (const [group, values] of byLabel) {
     const short = values.every(x => x.length <= 40 && !x.includes('\n'))
+    const label = group.startsWith('\u0000') ? undefined : group
     out.push({ label, value: values.join(short ? '・' : '\n') })
   }
   return out
@@ -217,8 +221,10 @@ function scrapeCircus(html: string, url: string): JobDraft {
   if (fee) draft.feeRate = `${fee[1]}%`
 
   // 上で拾わなかった記載（勤務時間・休日・福利厚生・選考・企業情報など）も残さず載せる。
-  // 福利厚生・休日・特徴などは master のID番号で入っていることがあるので、先に名称へ戻す
-  appendOtherSection(draft, collectLeafTexts(resolveMasterIds(pageProps.publicJob, master), CIRCUS_LABELS))
+  // 福利厚生・休日・特徴などは master のID番号で入っていることがあるので、先に名称へ戻す。
+  // 対象は求人（job）だけ。紹介会社側の情報（agent / jobPostOwnerCompany）と、職業紹介事業者の
+  // 法定記載（employmentLaw: 個人情報の取扱い・違約金・手数料の定型文）は求人票の内容ではないので除く
+  appendOtherSection(draft, collectLeafTexts(resolveMasterIds(job, master), CIRCUS_LABELS, CIRCUS_SKIP_KEYS))
 
   return draft
 }
@@ -262,9 +268,12 @@ function resolveMasterIds(obj: unknown, master: unknown): unknown {
   return walk(obj)
 }
 
+// 求人票の内容ではないサブツリー（紹介会社・求人票オーナー企業・職業紹介事業者の法定記載）
+const CIRCUS_SKIP_KEYS = ['agent', 'jobPostOwnerCompany', 'employmentLaw', 'owner', 'ownerCompany']
+
 // サーカスの求人JSONのキー → 見出し（判明しているもの。無いキーは経路をそのまま見出しにする）
 const CIRCUS_LABELS: Record<string, string> = {
-  name: '職種', 'job.company.name': '企業名', jobDescriptions: '仕事内容', minimumQualification: '応募必須要件',
+  name: '職種', 'company.name': '企業名', jobDescriptions: '仕事内容', minimumQualification: '応募必須要件',
   preferredQualification: '歓迎要件', idealCandidate: '内定の可能性が高い人', annualSalaryExample: '給与・年収例',
   addressDetail: '勤務地詳細', commissionFee: '紹介手数料', workingHours: '勤務時間', holidays: '休日・休暇',
   welfare: '福利厚生', benefits: '福利厚生', selectionProcess: '選考フロー', selectionFlow: '選考フロー',
@@ -274,8 +283,22 @@ const CIRCUS_LABELS: Record<string, string> = {
   welfares: '福利厚生', jobWelfares: '福利厚生', features: '特徴', feature: '特徴', jobFeatures: '特徴',
   holidayTypes: '休日', holidayType: '休日', holiday: '休日',
   industries: '業種', occupations: '職種分類', jobCategories: '職種分類', jobTypes: '職種分類', workStyles: '働き方',
-  employmentTypes: '雇用形態', prefectures: '都道府県', 'job.addresses.prefecture': '勤務地（都道府県）',
+  employmentTypes: '雇用形態', prefectures: '都道府県', 'addresses.prefecture': '勤務地（都道府県）',
   ages: '年齢', genders: '性別', educations: '学歴', languages: '語学', qualifications: '資格',
+  peopleAndCorporateCulture: '社風・求める人物像', corporateCulture: '社風', companyCulture: '社風', 'company.industry': '業種',
+  'company.description': '企業概要', 'company.businessDescription': '事業内容', 'company.address': '所在地',
+  'company.numberOfEmployees': '従業員数', 'company.capital': '資本金', 'company.established': '設立', 'company.homepage': 'ホームページ',
+  'company.url': 'ホームページ', appealPoint: 'アピールポイント', appealPoints: 'アピールポイント', businessContent: '事業内容',
+  workLocation: '勤務地', workingPlace: '勤務地', annualHolidays: '年間休日', overtime: '時間外労働', bonus: '賞与', raise: '昇給',
+  salaryIncrease: '昇給', allowance: '手当', allowances: '手当', insurance: '加入保険', socialInsurance: '社会保険',
+  retirementBenefit: '退職金', transfer: '転勤', relocation: '転勤', probationPeriod: '試用期間', smoking: '受動喫煙対策',
+  passiveSmoking: '受動喫煙対策', interviewCount: '面接回数', ageLimit: '年齢', education: '学歴', numberOfPositions: '募集人数',
+  numberOfOpenings: '募集人数', recruitmentReason: '募集背景', reasonForRecruitment: '募集背景', jobPostRemarks: '備考',
+  remarksForAgent: 'エージェント向け備考', pointsForRecommendation: '推薦のポイント', recommendPoint: '推薦のポイント',
+  recommendationPoint: '推薦のポイント', ngCondition: 'NG条件', ngConditions: 'NG条件', careerPath: 'キャリアパス',
+  organization: '組織構成', team: '配属組織', position: 'ポジション', missions: 'ミッション', mission: 'ミッション',
+  attractiveness: '魅力', attraction: '魅力', workStyle: '働き方', remoteWork: 'リモートワーク', sideJob: '副業',
+  dressCode: '服装', expectedAnnualSalaryDetail: '想定年収の補足', salaryRemarks: '給与備考', salaryNote: '給与備考',
 }
 
 // ===== ジョビンズ =====
