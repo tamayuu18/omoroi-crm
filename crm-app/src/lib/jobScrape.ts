@@ -62,15 +62,11 @@ const JA_CHAR = /[\u3041-\u3096\u30a1-\u30fa\u4e00-\u9fff]/
 
 // 人が読む記載内容かどうか。媒体のJSONには Y/N/X・mid_career・JP・2026/12/01・ID・読み仮名のような
 // 内部コードが大量に入っていて、載せても意味が無いので除く。
-// - 見出し付き: 1文字のフラグ、snake_case の小文字コード、16進のIDだけ除く（「業種: IT」などは残す）
+// - 見出し付き: 1文字のフラグと snake_case の小文字コードだけ除く（「業種: IT」「求人番号: 00238762-c9f2b」などは残す）
 // - 見出し無し: 日本語を含むもの、URL・メールアドレス、英文（4語以上）だけ残す
 function isReadableContent(text: string, labeled: boolean): boolean {
   if (text.length < 2) return false
-  if (labeled) {
-    if (/^[a-z]+(_[a-z0-9]+)*$/.test(text)) return false
-    if (/^[0-9a-f]{6,}(-[0-9a-f]+)*$/i.test(text)) return false
-    return true
-  }
+  if (labeled) return !/^[a-z]+(_[a-z0-9]+)*$/.test(text)
   if (JA_CHAR.test(text)) return true
   if (/^https?:\/\//i.test(text) || /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(text)) return true
   return text.split(/\s+/).length >= 4
@@ -426,7 +422,7 @@ function scrapeJobinsJson(page: unknown, url: string): JobDraft {
   if (detailParts.length) draft.detail = detailParts.join('\n\n')
 
   // 候補キーに一致しなかった記載も全て載せる
-  appendOtherSection(draft, collectLeafTexts(props, JOBINS_LABELS, [], draftHaystack(draft)))
+  appendOtherSection(draft, collectLeafTexts(props, JOBINS_LABELS, JOBINS_SKIP_KEYS, draftHaystack(draft)))
 
   return draft
 }
@@ -451,7 +447,19 @@ const JOBINS_LABELS: Record<string, string> = {
   refund: '返金規定', refund_policy: '返金規定', selection_process: '選考プロセス', interview_count: '面接回数',
   recruitment_background: '募集背景', appeal_point: 'アピールポイント', appeal_points: 'アピールポイント',
   recommended_person: '推薦したい人物像', ng_condition: 'NG条件', ng_conditions: 'NG条件',
+  // 公開APIの実データで確認したキー
+  vacancy_no: '求人番号', minimum_education_level: '必要な学歴', media_publication: '媒体掲載', send_scout: 'スカウト',
+  'details.tags.characteristics.title': '特徴', estd_date: '設立', head_office_location: '本社所在地', sales_revenue: '売上高',
+  amount_of_sales: '売上高', ipo: '上場区分', sub_industry: '業種（小分類）', job_type: '職種分類', sub_job_type: '職種分類（小分類）',
+  update_date: '更新日', post_date: '掲載日', preferred_qualifications: '歓迎する資格・学歴', job_description_detail: '仕事内容（詳細）',
+  number_of_hires: '募集人数', contract_period: '契約期間', probation_period_detail: '試用期間', overtime_hours: '平均残業時間',
+  overtime_hours_details: '残業の補足', scope_of_change: '変更の範囲', min_month_salary: '月給（下限・万円）',
+  max_month_salary: '月給（上限・万円）', stock_options: 'ストックオプション', bonus_details: '賞与', various_allowances: '諸手当',
+  details_on_secondhand: '受動喫煙対策の補足', others: 'その他', 'details.overview.holiday.holiday': '休日',
 }
+
+// ジョビンズのJSONのうち、本社所在地と重複する分割住所、読み仮名、内部フラグなど載せないキー
+const JOBINS_SKIP_KEYS = ['postal_code', 'prefecture', 'city', 'street_address', 'name_kana', 'pivot', 'can_recommend', 'success', 'message']
 
 // 描画済みDOM向け：ラベル(h2/h3)走査で解析（貼り付けHTML等のフォールバック）
 function scrapeJobinsDom(html: string, url: string): JobDraft {
@@ -835,7 +843,7 @@ function scrapeJobinsApiData(data: unknown, url: string): JobDraft {
   if (detailParts.length) draft.detail = detailParts.join('\n\n')
 
   // 上で拾わなかった項目（試用期間・年齢・学歴・手数料・企業情報など）も残さず載せる
-  appendOtherSection(draft, collectLeafTexts(d, JOBINS_LABELS, [], draftHaystack(draft)))
+  appendOtherSection(draft, collectLeafTexts(d, JOBINS_LABELS, JOBINS_SKIP_KEYS, draftHaystack(draft)))
 
   return draft
 }
