@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useEffect, useCallback } from 'react'
-import { Briefcase, Plus, Trash2, Pencil, Share2, Check } from 'lucide-react'
+import { Briefcase, Plus, Trash2, Pencil, Share2, Check, RefreshCw, X } from 'lucide-react'
 import type { Job, JobSummary } from '@/types'
 import { JOB_STATUS_OPTIONS, JOB_SOURCE_OPTIONS, jobSourceLabel } from '@/lib/constants'
 import { JobFormModal } from '@/components/JobFormModal'
@@ -27,6 +27,13 @@ export function JobsClient() {
   const [modalJob, setModalJob] = useState<Job | null>(null)
   const [showModal, setShowModal] = useState(false)
   const [sharedId, setSharedId] = useState<string | null>(null)
+  // 全件再取込の進捗・結果
+  const [reimport, setReimport] = useState<{
+    done: number
+    total: number
+    current?: string
+    results?: { updated: number; skipped: number; failed: { label: string; error: string }[] }
+  } | null>(null)
 
   const fetchJobs = useCallback(async () => {
     const params = new URLSearchParams()
@@ -65,6 +72,40 @@ export function JobsClient() {
     }
   }
 
+  // 元求人票URLのある求人を1件ずつ再取込し、求人詳細・条件を最新の取込ロジックで更新する
+  // （過去に取り込んだ求人にも、記載内容を全て載せる改善を適用するため）
+  async function handleReimportAll() {
+    const res = await fetch('/api/jobs', { cache: 'no-store' })
+    if (!res.ok) { alert('求人一覧の取得に失敗しました'); return }
+    const all: JobSummary[] = await res.json()
+    const targets = all.filter(j => j.sourceUrl && j.source !== 'own')
+    const skipped = all.length - targets.length
+    if (!targets.length) { alert('元求人票URLのある求人がありません'); return }
+    const ok = confirm(
+      `元求人票URLのある求人 ${targets.length}件を取り直し、求人詳細・条件を最新の内容に更新します。\n` +
+      `企業名・職種は変更しません。空欄の勤務地・年収・雇用形態・手数料率は埋めます。\n` +
+      `手入力で足した行は「再取込前の記載」として末尾に残します。\n\n実行しますか？`
+    )
+    if (!ok) return
+    setReimport({ done: 0, total: targets.length })
+    const failed: { label: string; error: string }[] = []
+    let updated = 0
+    for (const [i, j] of targets.entries()) {
+      const label = `${j.company} / ${j.title}`
+      setReimport({ done: i, total: targets.length, current: label })
+      try {
+        const r = await fetch(`/api/jobs/${j.id}/reimport`, { method: 'POST' })
+        const body = await r.json().catch(() => ({}))
+        if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`)
+        updated++
+      } catch (e) {
+        failed.push({ label, error: e instanceof Error ? e.message : '失敗しました' })
+      }
+    }
+    setReimport({ done: targets.length, total: targets.length, results: { updated, skipped, failed } })
+    fetchJobs()
+  }
+
   function openNew() { setModalJob(null); setShowModal(true) }
   // 一覧は求人票本文（detail）を含まないので、編集時だけ1件分を取り直す
   async function openEdit(j: JobSummary) {
@@ -80,11 +121,42 @@ export function JobsClient() {
         <h1 className="text-xl font-bold text-gray-900 flex items-center gap-2">
           <Briefcase size={20} className="text-[#0070D2]" /> 求人マスタ
         </h1>
-        <button onClick={openNew}
-          className="flex items-center gap-1.5 bg-[#0070D2] text-white px-3 py-2 rounded-lg text-sm hover:bg-[#005fb2]">
-          <Plus size={16} /> 求人を追加
-        </button>
+        <div className="flex items-center gap-2">
+          <button onClick={handleReimportAll} disabled={!!reimport && !reimport.results}
+            title="元求人票URLのある求人を取り直し、求人詳細・条件を最新の取込内容に更新します"
+            className="flex items-center gap-1.5 bg-white border border-gray-300 text-gray-700 px-3 py-2 rounded-lg text-sm hover:bg-gray-100 disabled:opacity-50">
+            <RefreshCw size={15} className={reimport && !reimport.results ? 'animate-spin' : ''} /> URLから全件を再取込
+          </button>
+          <button onClick={openNew}
+            className="flex items-center gap-1.5 bg-[#0070D2] text-white px-3 py-2 rounded-lg text-sm hover:bg-[#005fb2]">
+            <Plus size={16} /> 求人を追加
+          </button>
+        </div>
       </div>
+
+      {reimport && (
+        <div className="bg-blue-50/60 border border-blue-100 rounded-lg p-3 text-sm text-gray-700 space-y-1">
+          {!reimport.results ? (
+            <p>再取込中… {reimport.done}/{reimport.total} 件{reimport.current ? `（${reimport.current}）` : ''}</p>
+          ) : (
+            <>
+              <div className="flex items-start justify-between gap-2">
+                <p>
+                  再取込が完了しました：更新 {reimport.results.updated} 件
+                  {reimport.results.failed.length > 0 && ` / 失敗 ${reimport.results.failed.length} 件`}
+                  {reimport.results.skipped > 0 && ` / 対象外（URLなし・自社求人）${reimport.results.skipped} 件`}
+                </p>
+                <button onClick={() => setReimport(null)} className="text-gray-400 hover:text-gray-600"><X size={16} /></button>
+              </div>
+              {reimport.results.failed.length > 0 && (
+                <ul className="text-xs text-red-600 list-disc pl-5">
+                  {reimport.results.failed.map((f, i) => <li key={i}>{f.label}：{f.error}</li>)}
+                </ul>
+              )}
+            </>
+          )}
+        </div>
+      )}
 
       <div className="flex gap-2 flex-wrap">
         <input value={search} onChange={e => setSearch(e.target.value)} placeholder="企業名・職種・勤務地で検索"

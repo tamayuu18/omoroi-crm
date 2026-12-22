@@ -8,8 +8,14 @@ export const dynamic = 'force-dynamic'
 
 // 候補者に共有する求人票ページ（ログイン不要）。
 // 手数料率・社内メモ・取得元など社内向けの情報は表示しない。検索エンジンにも載せない。
+// LINE等にURLを貼ったときのプレビュー（タイトル・説明文）には「おもろい求人票」だけを出す。
+// ここで description を指定しないと、ルートの「キャリアアドバイザー業務支援CRM」が引き継がれて表示される。
+const SHARE_TITLE = 'おもろい求人票'
 export const metadata: Metadata = {
-  title: '求人票',
+  title: SHARE_TITLE,
+  description: SHARE_TITLE,
+  openGraph: { title: SHARE_TITLE, description: SHARE_TITLE, siteName: SHARE_TITLE, type: 'website' },
+  twitter: { card: 'summary', title: SHARE_TITLE, description: SHARE_TITLE },
   robots: { index: false, follow: false },
 }
 
