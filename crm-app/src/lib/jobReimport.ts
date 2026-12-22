@@ -5,20 +5,24 @@
 // 置き換えで消えてしまう行（手入力で足した条件など）は「再取込前の記載」として末尾に残す。
 
 import type { Job } from '@prisma/client'
-import type { JobDraft } from './jobScrape'
+import { OTHER_SECTION_LABEL, type JobDraft } from './jobScrape'
 
 export const PREVIOUS_SECTION_LABEL = '再取込前の記載'
 
 const norm = (s: string) => s.replace(/[\s　]+/g, '').toLowerCase()
 
-// 旧詳細のうち、新しい詳細に含まれていない行だけを返す（見出し行・空行は除く）
+// 旧詳細のうち、新しい詳細に含まれていない行だけを返す（見出し行・空行は除く）。
+// 「その他の記載事項」は取込が自動で付けた部分なので、取り直した内容で置き換える（残さない）。
 export function linesMissingFrom(oldDetail: string | null | undefined, newDetail: string): string[] {
   if (!oldDetail?.trim()) return []
   const hay = norm(newDetail)
   const out: string[] = []
+  let section: string | undefined
   for (const raw of oldDetail.replace(/\r\n?/g, '\n').split('\n')) {
     const line = raw.trim()
-    if (!line || /^【.+】$/.test(line)) continue
+    const heading = line.match(/^【(.+?)】$/)
+    if (heading) { section = heading[1].trim(); continue }
+    if (!line || section === OTHER_SECTION_LABEL) continue
     if (/^案件番号\s*[:：]/.test(line)) continue
     const key = norm(line)
     if (key && !hay.includes(key)) out.push(line)
