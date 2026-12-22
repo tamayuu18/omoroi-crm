@@ -10,6 +10,20 @@ import { prisma } from '@/lib/prisma'
  *
  * 呼び出し元: GET /api/setup（既存環境の更新）、GET /api/demo/seed（デモ環境の初期化）
  */
+// ---- JobRedirect（求人の統合で削除したIDの読み替え）----
+// 求人の統合（/api/jobs/duplicates）からも直接呼ぶので、ensureSchema とは別に切り出している。
+export async function ensureJobRedirectTable() {
+  await prisma.$executeRaw`
+    CREATE TABLE IF NOT EXISTS "JobRedirect" (
+      "fromId" TEXT NOT NULL,
+      "toId" TEXT NOT NULL,
+      "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "JobRedirect_pkey" PRIMARY KEY ("fromId")
+    )
+  `
+  await prisma.$executeRaw`CREATE INDEX IF NOT EXISTS "JobRedirect_toId_idx" ON "JobRedirect"("toId")`
+}
+
 export async function ensureSchema() {
   // ---- Customer ----
   await prisma.$executeRaw`
@@ -173,6 +187,7 @@ export async function ensureSchema() {
     )
   `
   await prisma.$executeRaw`CREATE INDEX IF NOT EXISTS "Job_status_idx" ON "Job"("status")`
+  await ensureJobRedirectTable()
 
   // ---- JobProposal ----
   await prisma.$executeRaw`

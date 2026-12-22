@@ -98,6 +98,16 @@ model Job {
   @@index([status])
 }
 
+// 求人の統合（重複のマージ）で削除した求人IDから、残した求人IDへの読み替え。
+// 候補者に送った求人票リンク（/share/jobs/<旧ID>/…）を統合後も開けるようにするために残す。
+model JobRedirect {
+  fromId    String   @id            // 統合で削除した求人のID
+  toId      String                  // 残した求人のID
+  createdAt DateTime @default(now())
+
+  @@index([toId])
+}
+
 // 求人提案（顧客 × 求人）
 model JobProposal {
   id         String    @id @default(cuid())
