@@ -57,18 +57,39 @@ const NOISE_KEY =
 const NUMERIC_CONTENT_KEY = /salary|income|employee|capital|age|holiday|day|hour|year|month|count|number|amount|fee|rate|min|max|bonus|sales|revenue|people|staff/i
 const IMAGE_URL = /\.(png|jpe?g|gif|svg|webp|ico)(\?|$)/i
 
+// 日本語の文字（ひらがな・全角カタカナ・漢字）。半角カタカナは読み仮名フィールドなので含めない
+const JA_CHAR = /[\u3041-\u3096\u30a1-\u30fa\u4e00-\u9fff]/
+
+// 人が読む記載内容かどうか。媒体のJSONには Y/N/X・mid_career・JP・2026/12/01・ID・読み仮名のような
+// 内部コードが大量に入っていて、載せても意味が無いので除く。
+// - 見出し付き: 1文字のフラグ、snake_case の小文字コード、16進のIDだけ除く（「業種: IT」などは残す）
+// - 見出し無し: 日本語を含むもの、URL・メールアドレス、英文（4語以上）だけ残す
+function isReadableContent(text: string, labeled: boolean): boolean {
+  if (text.length < 2) return false
+  if (labeled) {
+    if (/^[a-z]+(_[a-z0-9]+)*$/.test(text)) return false
+    if (/^[0-9a-f]{6,}(-[0-9a-f]+)*$/i.test(text)) return false
+    return true
+  }
+  if (JA_CHAR.test(text)) return true
+  if (/^https?:\/\//i.test(text) || /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(text)) return true
+  return text.split(/\s+/).length >= 4
+}
+
 // JSONを再帰的に辿り、記載内容と思われる葉（文字列・数値）を「見出し → 値」で集める。
 // labels に無いキーは、内部キー名（job.peopleAndCorporateCulture など）を見せても意味が無いので
-// 見出し無しで本文だけ載せる（内容は落とさない）。
+// 見出し無しで本文だけ載せる。exclude（既に載せた本文）に含まれる値は除く。
 export function collectLeafTexts(
   obj: unknown,
   labels: Record<string, string> = {},
   skipKeys: string[] = [],
+  exclude = '',
 ): { label?: string; value: string }[] {
   const out: { label?: string; value: string }[] = []
   const byLabel = new Map<string, string[]>()
   const seen = new Set<object>()
   const skip = new Set(skipKeys.map(k => k.toLowerCase()))
+  const hay = normForCompare(exclude)
   const walk = (v: unknown, path: string[]) => {
     if (v == null) return
     if (typeof v === 'object') {
@@ -97,6 +118,12 @@ export function collectLeafTexts(
     if (!text) return
     const pathKey = path.join('.')
     const label = labels[pathKey] ?? labels[key]
+    if (!isReadableContent(text, !!label)) return
+    // 見出しが無い数値だけの値（年齢・年収の数字など）は何の数かわからないので載せない
+    if (!label && /^[\d.,]+$/.test(text)) return
+    // 既に企業名・職種・本文などに載っている値は重複させない
+    const cmp = normForCompare(text)
+    if (!cmp || hay.includes(cmp)) return
     // 見出しが無いものはキー経路ごとにまとめるが、出力時には見出しを付けない
     const group = label ?? `\u0000${pathKey}`
     const arr = byLabel.get(group) ?? []
@@ -224,7 +251,7 @@ function scrapeCircus(html: string, url: string): JobDraft {
   // 福利厚生・休日・特徴などは master のID番号で入っていることがあるので、先に名称へ戻す。
   // 対象は求人（job）だけ。紹介会社側の情報（agent / jobPostOwnerCompany）と、職業紹介事業者の
   // 法定記載（employmentLaw: 個人情報の取扱い・違約金・手数料の定型文）は求人票の内容ではないので除く
-  appendOtherSection(draft, collectLeafTexts(resolveMasterIds(job, master), CIRCUS_LABELS, CIRCUS_SKIP_KEYS))
+  appendOtherSection(draft, collectLeafTexts(resolveMasterIds(job, master), CIRCUS_LABELS, CIRCUS_SKIP_KEYS, draftHaystack(draft)))
 
   return draft
 }
@@ -399,7 +426,7 @@ function scrapeJobinsJson(page: unknown, url: string): JobDraft {
   if (detailParts.length) draft.detail = detailParts.join('\n\n')
 
   // 候補キーに一致しなかった記載も全て載せる
-  appendOtherSection(draft, collectLeafTexts(props, JOBINS_LABELS))
+  appendOtherSection(draft, collectLeafTexts(props, JOBINS_LABELS, [], draftHaystack(draft)))
 
   return draft
 }
@@ -685,7 +712,7 @@ function scrapeJobinsJsonLd(jp: Record<string, unknown>, url: string): JobDraft 
   if (desc) draft.detail = stripTags(desc)
 
   // description 以外の項目（応募資格・福利厚生・勤務時間・掲載日など）も全て載せる
-  appendOtherSection(draft, collectLeafTexts(jp, SCHEMA_ORG_LABELS, ['description']))
+  appendOtherSection(draft, collectLeafTexts(jp, SCHEMA_ORG_LABELS, ['description'], draftHaystack(draft)))
 
   return draft
 }
@@ -808,7 +835,7 @@ function scrapeJobinsApiData(data: unknown, url: string): JobDraft {
   if (detailParts.length) draft.detail = detailParts.join('\n\n')
 
   // 上で拾わなかった項目（試用期間・年齢・学歴・手数料・企業情報など）も残さず載せる
-  appendOtherSection(draft, collectLeafTexts(d, JOBINS_LABELS))
+  appendOtherSection(draft, collectLeafTexts(d, JOBINS_LABELS, [], draftHaystack(draft)))
 
   return draft
 }
