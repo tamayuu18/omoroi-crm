@@ -83,8 +83,8 @@ export function JobsClient() {
     if (!targets.length) { alert('元求人票URLのある求人がありません'); return }
     const ok = confirm(
       `元求人票URLのある求人 ${targets.length}件を取り直し、求人詳細・条件を最新の内容に更新します。\n` +
-      `企業名・職種は変更しません。空欄の勤務地・年収・雇用形態・手数料率は埋めます。\n` +
-      `手入力で足した行は「再取込前の記載」として末尾に残します。\n\n実行しますか？`
+      `企業名・職種・メモは変更しません。空欄の勤務地・年収・雇用形態・手数料率は埋めます。\n` +
+      `求人詳細・条件は取り直した内容で丸ごと置き換わります（手入力で足した行は残りません）。\n\n実行しますか？`
     )
     if (!ok) return
     setReimport({ done: 0, total: targets.length })
