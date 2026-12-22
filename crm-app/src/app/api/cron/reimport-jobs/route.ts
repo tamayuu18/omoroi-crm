@@ -43,7 +43,7 @@ export async function GET(req: NextRequest) {
       take: limit,
     })
     let updated = 0, unchanged = 0
-    const failed: { id: string; label: string; error: string }[] = []
+    const failed: { id: string; label: string; sourceUrl: string | null; error: string }[] = []
     let processed = 0
     for (const job of jobs) {
       if (timeLeft() < 15000) break
@@ -51,11 +51,11 @@ export async function GET(req: NextRequest) {
       const label = `${job.company} / ${job.title}`
       try {
         const r = await reimportJob(job)
-        if (!r.ok) failed.push({ id: job.id, label, error: r.error })
+        if (!r.ok) failed.push({ id: job.id, label, sourceUrl: job.sourceUrl, error: r.error })
         else if (r.changed.length) updated++
         else unchanged++
       } catch (e) {
-        failed.push({ id: job.id, label, error: e instanceof Error ? e.message : String(e) })
+        failed.push({ id: job.id, label, sourceUrl: job.sourceUrl, error: e instanceof Error ? e.message : String(e) })
       }
     }
     const result = {

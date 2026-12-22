@@ -41,7 +41,8 @@ export async function reimportJob(job: Job): Promise<ReimportResult> {
   const draft = await scrapeJob(job.sourceUrl)
   if (!(draft.company || draft.title) || !draft.detail) {
     const dbg = draft._debug
-    const reason = dbg?.error ?? (dbg?.status ? `HTTP ${dbg.status}` : '求人票を読み取れませんでした')
+    const reason = dbg?.error
+      ?? (dbg?.status && dbg.status !== 200 ? `HTTP ${dbg.status}` : '求人票の内容を読み取れませんでした。掲載終了かログインが必要なページの可能性があります')
     return { ok: false, status: 502, error: `取得できませんでした（${reason}）` }
   }
   const patch = buildReimportPatch(job, draft)
