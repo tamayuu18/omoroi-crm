@@ -8,6 +8,10 @@
     {
       "path": "/api/cron/normalize-ca",
       "schedule": "50 14 * * *"
+    },
+    {
+      "path": "/api/cron/reimport-jobs",
+      "schedule": "40 18 * * *"
     }
   ]
 }
