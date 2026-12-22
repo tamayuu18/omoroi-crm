@@ -23,3 +23,29 @@ export function buildReimportPatch(job: Job, draft: JobDraft): ReimportPatch {
   if (draft.sourceUrl && draft.sourceUrl !== job.sourceUrl) patch.sourceUrl = draft.sourceUrl
   return patch
 }
+
+// ===== 実行（1件）=====
+import { scrapeJob, detectSource } from './jobScrape'
+import { updateJob } from './db'
+
+export type ReimportResult =
+  | { ok: true; changed: string[] }
+  | { ok: false; error: string; status: 422 | 502 }
+
+// 1件の求人を元求人票URLから取り直して更新する。画面からの個別再取込と、夜間の一括再取込の両方で使う
+export async function reimportJob(job: Job): Promise<ReimportResult> {
+  if (!job.sourceUrl) return { ok: false, status: 422, error: '元求人票URLが登録されていません' }
+  if (detectSource(job.sourceUrl) === 'manual') {
+    return { ok: false, status: 422, error: '自動取得に対応していないURLです（サーカス / ジョビンズ / jobuddy のみ）' }
+  }
+  const draft = await scrapeJob(job.sourceUrl)
+  if (!(draft.company || draft.title) || !draft.detail) {
+    const dbg = draft._debug
+    const reason = dbg?.error ?? (dbg?.status ? `HTTP ${dbg.status}` : '求人票を読み取れませんでした')
+    return { ok: false, status: 502, error: `取得できませんでした（${reason}）` }
+  }
+  const patch = buildReimportPatch(job, draft)
+  const changed = Object.keys(patch)
+  if (changed.length) await updateJob(job.id, patch)
+  return { ok: true, changed }
+}
