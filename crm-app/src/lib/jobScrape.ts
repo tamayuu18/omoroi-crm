@@ -61,13 +61,17 @@ const IMAGE_URL = /\.(png|jpe?g|gif|svg|webp|ico)(\?|$)/i
 const JA_CHAR = /[\u3041-\u3096\u30a1-\u30fa\u4e00-\u9fff]/
 
 // 人が読む記載内容かどうか。媒体のJSONには Y/N/X・mid_career・JP・2026/12/01・ID・読み仮名のような
-// 内部コードが大量に入っていて、見出し無しで載せても意味が無いので除く。
-// 日本語を含むものは残す。日本語を含まないものは URL・メールアドレス・英文（4語以上）だけ残す。
+// 内部コードが大量に入っていて、載せても意味が無いので除く。
+// - 見出し付き: 1文字のフラグ、snake_case の小文字コード、16進のIDだけ除く（「業種: IT」などは残す）
+// - 見出し無し: 日本語を含むもの、URL・メールアドレス、英文（4語以上）だけ残す
 function isReadableContent(text: string, labeled: boolean): boolean {
-  if (JA_CHAR.test(text)) {
-    if (!labeled && text.length < 2) return false
+  if (text.length < 2) return false
+  if (labeled) {
+    if (/^[a-z]+(_[a-z0-9]+)*$/.test(text)) return false
+    if (/^[0-9a-f]{6,}(-[0-9a-f]+)*$/i.test(text)) return false
     return true
   }
+  if (JA_CHAR.test(text)) return true
   if (/^https?:\/\//i.test(text) || /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(text)) return true
   return text.split(/\s+/).length >= 4
 }
