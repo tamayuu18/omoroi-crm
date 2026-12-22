@@ -20,6 +20,94 @@ export type JobDraft = {
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36'
 
+// ===== 取りこぼし防止（求人票の記載内容を削らず全て詳細欄に載せる）=====
+// 各媒体のスクレイパは主要項目を見出し付きで整形するが、それ以外の記載が落ちないよう、
+// 取得データに残っている文字列を「その他の記載事項」として詳細欄の末尾に追加する。
+
+export const OTHER_SECTION_LABEL = 'その他の記載事項'
+
+const normForCompare = (s: string) => s.replace(/[\s　]+/g, '').toLowerCase()
+
+// 下書きのどこか（詳細・企業名・職種・勤務地・年収・雇用形態）に既に含まれている文字列か（空白を無視して比較）
+export function draftHaystack(draft: JobDraft): string {
+  return normForCompare([draft.detail, draft.company, draft.title, draft.area, draft.salary, draft.employment, draft.feeRate]
+    .filter(Boolean).join('\n'))
+}
+
+export function appendOtherSection(draft: JobDraft, items: { label?: string; value: string }[]): void {
+  const hay = draftHaystack(draft)
+  const seen = new Set<string>()
+  const kept: string[] = []
+  for (const { label, value } of items) {
+    const v = value.trim()
+    const key = normForCompare(v)
+    if (!key || seen.has(key) || hay.includes(key)) continue
+    seen.add(key)
+    kept.push(label ? (v.includes('\n') ? `${label}:\n${v}` : `${label}: ${v}`) : v)
+  }
+  if (!kept.length) return
+  const section = `【${OTHER_SECTION_LABEL}】\n${kept.join('\n')}`
+  draft.detail = draft.detail ? `${draft.detail}\n\n${section}` : section
+}
+
+// 求人の記載内容ではないキー（ID・画像・日時・並び順など）。これ以外の文字列は全て残す
+const NOISE_KEY =
+  /(^|_)(id|ids|uuid|key|token|hash|slug|image|images|img|icon|logo|thumbnail|photo|avatar|path|created_at|updated_at|deleted_at|published_at|sort|order|rank|version|lat|lng|latitude|longitude|color|class|style|href|src)(_|$)|(^|[a-z])(Id|Ids|Uuid|Key|Token|Hash|Slug|Image|Images|Img|Icon|Logo|Thumbnail|Photo|Avatar|Path|At|Sort|Order|Rank|Version|Lat|Lng|Latitude|Longitude|Color|Class|Style|Href|Src)$/
+// 数値でも記載内容として意味を持つキー（従業員数・資本金・年収・休日数など）
+const NUMERIC_CONTENT_KEY = /salary|income|employee|capital|age|holiday|day|hour|year|month|count|number|amount|fee|rate|min|max|bonus|sales|revenue|people|staff/i
+const IMAGE_URL = /\.(png|jpe?g|gif|svg|webp|ico)(\?|$)/i
+
+// JSONを再帰的に辿り、記載内容と思われる葉（文字列・数値）を「キー経路 → 値」で集める。
+// labels に無いキーは経路（配列添字は除く）をそのまま見出しにして、内容を落とさない。
+export function collectLeafTexts(
+  obj: unknown,
+  labels: Record<string, string> = {},
+  skipKeys: string[] = [],
+): { label: string; value: string }[] {
+  const out: { label: string; value: string }[] = []
+  const byLabel = new Map<string, string[]>()
+  const seen = new Set<object>()
+  const skip = new Set(skipKeys.map(k => k.toLowerCase()))
+  const walk = (v: unknown, path: string[]) => {
+    if (v == null) return
+    if (typeof v === 'object') {
+      if (seen.has(v)) return
+      seen.add(v)
+      if (Array.isArray(v)) { for (const x of v) walk(x, path); return }
+      for (const [k, x] of Object.entries(v)) {
+        if (k.startsWith('@') || k.startsWith('_')) continue
+        if (skip.has(k.toLowerCase()) || NOISE_KEY.test(k)) continue
+        walk(x, [...path, k])
+      }
+      return
+    }
+    const key = path[path.length - 1] ?? ''
+    let text: string | undefined
+    if (typeof v === 'string') {
+      const s = v.trim()
+      if (!s || IMAGE_URL.test(s)) return
+      // 数字だけ・真偽値風の文字列はID/フラグとみなす（ただし数値が意味を持つキーは残す）
+      if (/^(\d+|true|false|null)$/i.test(s) && !NUMERIC_CONTENT_KEY.test(key)) return
+      text = s.includes('<') ? stripTags(s) : s
+    } else if (typeof v === 'number') {
+      if (!NUMERIC_CONTENT_KEY.test(key) || !Number.isFinite(v)) return
+      text = String(v)
+    } else return
+    if (!text) return
+    const pathKey = path.join('.')
+    const label = labels[pathKey] ?? labels[key] ?? pathKey
+    const arr = byLabel.get(label) ?? []
+    if (!arr.includes(text)) arr.push(text)
+    byLabel.set(label, arr)
+  }
+  walk(obj, [])
+  for (const [label, values] of byLabel) {
+    const short = values.every(x => x.length <= 40 && !x.includes('\n'))
+    out.push({ label, value: values.join(short ? '・' : '\n') })
+  }
+  return out
+}
+
 export function detectSource(url: string): JobDraft['source'] {
   try {
     const host = new URL(url).hostname
@@ -128,7 +216,66 @@ function scrapeCircus(html: string, url: string): JobDraft {
   const fee = feeText.match(/(\d+(?:\.\d+)?)\s*[%％]/)
   if (fee) draft.feeRate = `${fee[1]}%`
 
+  // 上で拾わなかった記載（勤務時間・休日・福利厚生・選考・企業情報など）も残さず載せる。
+  // 福利厚生・休日・特徴などは master のID番号で入っていることがあるので、先に名称へ戻す
+  appendOtherSection(draft, collectLeafTexts(resolveMasterIds(pageProps.publicJob, master), CIRCUS_LABELS))
+
   return draft
+}
+
+// master（{ welfares: { items: [{id, name}] }, ... }）を使い、求人JSON内のID番号（数値・数値配列）を名称に置き換える。
+// キーは master のキーと同名、または単数/複数形・末尾 Id(s) の違いまで許容する（welfare → welfares, welfareIds → welfares）
+function resolveMasterIds(obj: unknown, master: unknown): unknown {
+  const m = asObj(master)
+  if (!m) return obj
+  const maps = new Map<string, Map<number, string>>()
+  for (const [k, v] of Object.entries(m)) {
+    const flat = flattenMaster((Array.isArray(v) ? { items: v } : asObj(v)) as { items?: MasterNode[] } | undefined)
+    if (flat.size) maps.set(k.toLowerCase(), flat)
+  }
+  const findMap = (key: string): Map<number, string> | undefined => {
+    const base = key.replace(/Ids?$/, '').replace(/_ids?$/, '').toLowerCase()
+    const cands = [base, `${base}s`, base.replace(/s$/, ''), base.replace(/ies$/, 'y'), `${base.replace(/y$/, '')}ies`, `${base}es`]
+    for (const c of cands) { const found = maps.get(c); if (found) return found }
+    return undefined
+  }
+  const seen = new Set<object>()
+  const walk = (v: unknown): unknown => {
+    if (v == null || typeof v !== 'object') return v
+    if (seen.has(v)) return undefined
+    seen.add(v)
+    if (Array.isArray(v)) return v.map(walk)
+    const out: Record<string, unknown> = {}
+    for (const [k, x] of Object.entries(v)) {
+      const ids = typeof x === 'number' ? [x] : Array.isArray(x) && x.length && x.every(n => typeof n === 'number') ? (x as number[]) : undefined
+      const map = ids ? findMap(k) : undefined
+      if (ids && map) {
+        const names = ids.map(id => map.get(id)).filter((n): n is string => !!n)
+        // 名称に戻せたものは Id(s) を除いたキーで持つ（ID扱いで除外されないように）
+        out[names.length ? k.replace(/Ids?$/, '').replace(/_ids?$/, '') : k] = names.length ? names.join('・') : x
+      } else {
+        out[k] = walk(x)
+      }
+    }
+    return out
+  }
+  return walk(obj)
+}
+
+// サーカスの求人JSONのキー → 見出し（判明しているもの。無いキーは経路をそのまま見出しにする）
+const CIRCUS_LABELS: Record<string, string> = {
+  name: '職種', 'job.company.name': '企業名', jobDescriptions: '仕事内容', minimumQualification: '応募必須要件',
+  preferredQualification: '歓迎要件', idealCandidate: '内定の可能性が高い人', annualSalaryExample: '給与・年収例',
+  addressDetail: '勤務地詳細', commissionFee: '紹介手数料', workingHours: '勤務時間', holidays: '休日・休暇',
+  welfare: '福利厚生', benefits: '福利厚生', selectionProcess: '選考フロー', selectionFlow: '選考フロー',
+  salaryDetail: '給与詳細', trialPeriod: '試用期間', smokingPolicy: '受動喫煙対策', recruitmentBackground: '募集背景',
+  description: '説明', remarks: '備考', note: '備考', industry: '業種', numberOfEmployees: '従業員数', capital: '資本金',
+  established: '設立', representative: '代表者', address: '所在地', businessDescription: '事業内容', homepage: 'ホームページ',
+  welfares: '福利厚生', jobWelfares: '福利厚生', features: '特徴', feature: '特徴', jobFeatures: '特徴',
+  holidayTypes: '休日', holidayType: '休日', holiday: '休日',
+  industries: '業種', occupations: '職種分類', jobCategories: '職種分類', jobTypes: '職種分類', workStyles: '働き方',
+  employmentTypes: '雇用形態', prefectures: '都道府県', 'job.addresses.prefecture': '勤務地（都道府県）',
+  ages: '年齢', genders: '性別', educations: '学歴', languages: '語学', qualifications: '資格',
 }
 
 // ===== ジョビンズ =====
@@ -218,7 +365,32 @@ function scrapeJobinsJson(page: unknown, url: string): JobDraft {
   ].filter(Boolean)
   if (detailParts.length) draft.detail = detailParts.join('\n\n')
 
+  // 候補キーに一致しなかった記載も全て載せる
+  appendOtherSection(draft, collectLeafTexts(props, JOBINS_LABELS))
+
   return draft
+}
+
+// ジョビンズのJSONキー → 見出し（公開API・埋め込みJSON共通。無いキーは経路をそのまま見出しにする）
+const JOBINS_LABELS: Record<string, string> = {
+  company_name: '企業名', organization_name: '企業名', title: '職種', job_title: '職種', position_name: 'ポジション',
+  reason_for_recruitment: '募集背景', job_description: '仕事内容', application_requirement_detail: '応募条件（必須）',
+  application_requirement: '応募条件', welcome_condition: '歓迎条件', selection_flow: '選考フロー',
+  salary_detials: '給与詳細', salary_details: '給与詳細', salary_detail: '給与詳細', working_hours: '勤務時間',
+  holiday_details: '休日・休暇', holiday: '休日・休暇', welfare_benefits_detail: '福利厚生', benefits_and_welfare: '福利厚生',
+  min_year_salary: '想定年収（下限・万円）', max_year_salary: '想定年収（上限・万円）', employment_status: '雇用形態',
+  employment_type: '雇用形態', work_location_detail: '勤務地詳細', 'details.work_location.name': '勤務地（都道府県）',
+  work_location: '勤務地', trial_period: '試用期間', overtime: '時間外労働', bonus: '賞与', salary_increase: '昇給',
+  smoking: '受動喫煙対策', passive_smoking: '受動喫煙対策', number_of_openings: '募集人数', age: '年齢', gender: '性別',
+  education: '学歴', industry: '業種', occupation: '職種分類', job_category: '職種分類', remarks: '備考', note: '備考',
+  memo: '備考', transfer: '転勤', relocation: '転勤', probation: '試用期間', allowance: '手当', allowances: '手当',
+  insurance: '加入保険', retirement: '退職金', annual_holidays: '年間休日', number_of_employees: '従業員数',
+  employee_count: '従業員数', capital: '資本金', established: '設立', founded: '設立', representative: '代表者',
+  ceo: '代表者', business_description: '事業内容', business_content: '事業内容', website: 'ホームページ',
+  homepage: 'ホームページ', address: '所在地', headquarters: '本社所在地', fee: '紹介手数料', commission: '紹介手数料',
+  refund: '返金規定', refund_policy: '返金規定', selection_process: '選考プロセス', interview_count: '面接回数',
+  recruitment_background: '募集背景', appeal_point: 'アピールポイント', appeal_points: 'アピールポイント',
+  recommended_person: '推薦したい人物像', ng_condition: 'NG条件', ng_conditions: 'NG条件',
 }
 
 // 描画済みDOM向け：ラベル(h2/h3)走査で解析（貼り付けHTML等のフォールバック）
@@ -263,6 +435,9 @@ function scrapeJobinsDom(html: string, url: string): JobDraft {
   ].filter(Boolean)
   if (detailParts.length) draft.detail = detailParts.join('\n\n')
 
+  // 上の見出し以外の項目（勤務時間・休日・福利厚生など）も全て載せる
+  appendOtherSection(draft, pairs.map(p => ({ label: p.label, value: p.value })))
+
   return draft
 }
 
@@ -287,8 +462,24 @@ export function toJobuddyPublicUrl(url: string): string {
   return m ? `https://jobuddy.jp/recruit/detail/${m[1]}/${m[2]}` : url
 }
 
-// 公開ページは <div class="item"><h3>項目名</h3>…本文…</div> の並び（会社概要も同じ形）。
-// h3 ごとに本文を取り出し、見出し付きで詳細欄に並べる。
+// 公開ページは <section> ごとに h2 見出し、その中に <div class="item"><h3>項目名</h3>…本文…</div> の並び
+// （会社概要も同じ形）。見出しごとに本文を取り出し、見出し付きで詳細欄に並べる。
+// 見出しの無い記載（キャッチコピー・特徴タグ・関連条件）も拾い、最後に本文領域の全文と突き合わせて
+// 取りこぼしがあれば「その他の記載事項」として載せる。
+type HtmlEl = ReturnType<typeof parse>
+
+// 他求人の一覧・おすすめ・検索など、この求人の記載ではない領域
+const JOBUDDY_SKIP_SECTION = /(^|\s)(company-other-kyujin|other-kyujin|recommendation-list|history-list|more-search|shortcut|tab-area|tab-panel|topic-path|breadcrumb)(\s|$)/
+
+function isAncestor(a: HtmlEl, b: HtmlEl): boolean {
+  for (let p = b.parentNode as HtmlEl | null; p; p = p.parentNode as HtmlEl | null) if (p === a) return true
+  return false
+}
+
+function hasClass(el: HtmlEl | null | undefined, name: string): boolean {
+  return !!el && !!el.classList && el.classList.contains(name)
+}
+
 function scrapeJobuddy(html: string, url: string): JobDraft {
   const publicUrl = toJobuddyPublicUrl(url)
   const draft: JobDraft = { source: 'jobuddy', sourceUrl: publicUrl }
@@ -297,32 +488,57 @@ function scrapeJobuddy(html: string, url: string): JobDraft {
   const text = (el: { innerHTML: string } | null | undefined) =>
     el ? normalizeGlyphs(stripTags(el.innerHTML.replace(/>\s+</g, '><').replace(/\s*<br\s*\/?>\s*/gi, '<br>')))
       .split('\n').map(l => l.trim()).filter(l => l !== '・').join('\n').replace(/\n{3,}/g, '\n\n') : ''
+  const inSkipped = (el: HtmlEl) => {
+    for (let p: HtmlEl | null = el; p; p = p.parentNode as HtmlEl | null) {
+      if (p.classNames && JOBUDDY_SKIP_SECTION.test(` ${p.classNames} `)) return true
+    }
+    return false
+  }
 
   const jp = findJobPosting(extractJsonLd(html))
   draft.company = root.querySelector('.company-name')?.text.trim() || deepFindString(jp?.hiringOrganization, ['name'])
 
-  // 見出し(h3)ごとの本文。.item の中なら見出し以外の部分、そうでなければ見出しに続く兄弟要素
+  // 見出しごとの本文（文書順）。
+  //  h3: .item の中なら見出し以外の部分、そうでなければ見出しに続く兄弟要素
+  //  h2: セクション見出し。本文領域(.detail)のうち最初の h3/.item より前の要素（「選考手順」の説明文など）
   const blocks: { label: string; body: string }[] = []
-  for (const h3 of root.querySelectorAll('h3')) {
-    const label = h3.text.replace(/\s+/g, ' ').trim()
+  for (const h of root.querySelectorAll('h2, h3')) {
+    if (inSkipped(h)) continue
+    const label = h.text.replace(/\s+/g, ' ').trim()
     if (!label) continue
-    const item = h3.closest('.item')
     let body = ''
-    if (item) {
-      const clone = parse(item.outerHTML)
-      clone.querySelector('.tag')?.remove()
-      clone.querySelector('h3')?.remove()
-      body = text(clone)
-    } else {
-      const tag = h3.closest('.tag') ?? h3
-      const parts: string[] = []
-      for (let el = tag.nextElementSibling; el; el = el.nextElementSibling) {
-        const cls = el.classNames
-        if (cls.includes('tag') || cls.includes('item') || /^h[23]$/i.test(el.tagName)) break
-        if (cls.includes('border') || el.querySelector('iframe, video')) continue
-        parts.push(text(el))
+    if (h.tagName === 'H3') {
+      const item = h.closest('.item')
+      if (item) {
+        const clone = parse(item.outerHTML)
+        clone.querySelector('.tag')?.remove()
+        clone.querySelector('h3')?.remove()
+        body = text(clone)
+      } else {
+        const tag = h.closest('.tag') ?? h
+        const parts: string[] = []
+        for (let el = tag.nextElementSibling; el; el = el.nextElementSibling) {
+          if (hasClass(el, 'tag') || hasClass(el, 'item') || /^h[23]$/i.test(el.tagName)) break
+          if (hasClass(el, 'border') || el.querySelector('iframe, video')) continue
+          parts.push(text(el))
+        }
+        body = parts.filter(Boolean).join('\n')
       }
-      body = parts.filter(Boolean).join('\n')
+    } else {
+      if (h.closest('.related-condition')) continue // 関連条件は下で別に拾う
+      const section = h.closest('section')
+      const detail = section?.childNodes.find(n => n.nodeType === 1 && hasClass(n as HtmlEl, 'detail')) as HtmlEl | undefined
+      if (detail) {
+        const parts: string[] = []
+        for (const node of detail.childNodes) {
+          if (node.nodeType !== 1) continue
+          const el = node as HtmlEl
+          if (hasClass(el, 'tag') || hasClass(el, 'item') || /^h[23]$/i.test(el.tagName)) break
+          if (hasClass(el, 'border') || el.querySelector('iframe, video')) continue
+          parts.push(text(el))
+        }
+        body = parts.filter(Boolean).join('\n')
+      }
     }
     body = body.trim()
     if (body) blocks.push({ label, body })
@@ -338,12 +554,47 @@ function scrapeJobuddy(html: string, url: string): JobDraft {
   const annual = byLabel('初年度想定年収')
   draft.salary = (annual && toManYen(annual)) || firstLine(byLabel('給与'))
 
+  // 見出しの無い記載：キャッチコピー、特徴タグ（正社員・未経験歓迎など）、関連条件（職種分類・業種・特徴）
+  const catchCopy = text(root.querySelector('.catch-copy'))
+  const features = root.querySelectorAll('.kodawari li').map(li => li.text.trim()).filter(Boolean)
+  const related: string[] = []
+  for (const row of root.querySelectorAll('.related-condition > div')) {
+    const label = row.querySelector('.tag')?.text.replace(/\s+/g, ' ').trim()
+    const clone = parse(row.outerHTML)
+    clone.querySelector('.tag')?.remove()
+    const value = text(clone).split('\n').map(l => l.replace(/^・/, '').trim()).filter(Boolean).join(' ').replace(/\s*>\s*/g, ' > ')
+    if (value) related.push(label ? `${label}: ${value}` : value)
+  }
+
   const caseNo = deepFindString(jp?.identifier, ['value']) ?? publicUrl.match(/recruit\/detail\/(\d+)/)?.[1]
   const detailParts = [
     caseNo ? `案件番号: ${caseNo}` : undefined,
+    catchCopy ? `【キャッチコピー】\n${catchCopy}` : undefined,
+    features.length ? `【特徴】\n${features.join('・')}` : undefined,
     ...blocks.map(b => `【${b.label}】\n${b.body}`),
+    related.length ? `【関連条件】\n${related.join('\n')}` : undefined,
   ].filter(Boolean)
   if (detailParts.length) draft.detail = detailParts.join('\n\n')
+
+  // 取りこぼし防止：この求人の本文領域（他求人の一覧などを除く）の全文を行ごとに突き合わせ、
+  // まだ載っていない行があれば全て「その他の記載事項」に載せる
+  // （求人ヘッダーは企業名・職種・勤務地・特徴として上で拾っているので、応募ボタン等のUI文言を避けるため対象外）
+  const headings = new Set(root.querySelectorAll('h1, h2, h3').map(h => h.text.replace(/\s+/g, ' ').trim()))
+  const leftovers: { value: string }[] = []
+  const main = root.querySelectorAll('section, .related-condition').filter(el => !inSkipped(el) && !hasClass(el, 'kyujin-header'))
+  for (const sec of main) {
+    if (main.some(o => o !== sec && isAncestor(o, sec))) continue // 入れ子の内側は外側で処理する
+    const clone = parse(sec.outerHTML)
+    for (const el of clone.querySelectorAll('script, style, noscript, img, picture, iframe, video, form, button, input, select, textarea')) el.remove()
+    for (const el of clone.querySelectorAll('*')) {
+      if (el.classNames && (JOBUDDY_SKIP_SECTION.test(` ${el.classNames} `) || hasClass(el, 'kyujin-header'))) el.remove()
+    }
+    for (const line of text(clone).split('\n')) {
+      const t = line.replace(/^・/, '').trim()
+      if (t && !headings.has(t)) leftovers.push({ value: t })
+    }
+  }
+  appendOtherSection(draft, leftovers)
   return draft
 }
 
@@ -400,7 +651,24 @@ function scrapeJobinsJsonLd(jp: Record<string, unknown>, url: string): JobDraft 
   const desc = s(jp.description)
   if (desc) draft.detail = stripTags(desc)
 
+  // description 以外の項目（応募資格・福利厚生・勤務時間・掲載日など）も全て載せる
+  appendOtherSection(draft, collectLeafTexts(jp, SCHEMA_ORG_LABELS, ['description']))
+
   return draft
+}
+
+// schema.org JobPosting のキー → 見出し
+const SCHEMA_ORG_LABELS: Record<string, string> = {
+  title: '職種', 'hiringOrganization.name': '企業名', 'hiringOrganization.legalName': '企業名（法人名）',
+  'hiringOrganization.sameAs': '企業サイト', 'hiringOrganization.description': '企業情報',
+  qualifications: '応募資格', responsibilities: '職務内容', skills: '求めるスキル', experienceRequirements: '必要な経験',
+  educationRequirements: '学歴', jobBenefits: '福利厚生', workHours: '勤務時間', datePosted: '掲載日',
+  validThrough: '掲載期限', industry: '業種', occupationalCategory: '職種分類', employmentType: '雇用形態',
+  addressRegion: '都道府県', addressLocality: '市区町村', streetAddress: '住所', postalCode: '郵便番号',
+  addressCountry: '国', minValue: '給与（下限）', maxValue: '給与（上限）', unitText: '給与単位', currency: '通貨',
+  incentiveCompensation: 'インセンティブ', jobLocationType: '勤務形態', totalJobOpenings: '募集人数',
+  specialCommitments: '特記事項', workPerformed: '業務内容', eligibilityToWorkRequirement: '就労要件',
+  securityClearanceRequirement: '必要資格', jobStartDate: '入社時期', estimatedSalary: '想定給与',
 }
 
 // 診断用：HTML内にどのデータ形式が含まれるかを一覧化（原因特定を1往復で行うため）
@@ -505,6 +773,9 @@ function scrapeJobinsApiData(data: unknown, url: string): JobDraft {
     f(asStr(welfare?.welfare_benefits_detail), '福利厚生'),
   ].filter(Boolean)
   if (detailParts.length) draft.detail = detailParts.join('\n\n')
+
+  // 上で拾わなかった項目（試用期間・年齢・学歴・手数料・企業情報など）も残さず載せる
+  appendOtherSection(draft, collectLeafTexts(d, JOBINS_LABELS))
 
   return draft
 }
