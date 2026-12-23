@@ -1,8 +1,9 @@
 import type { Metadata } from 'next'
-import { notFound } from 'next/navigation'
+import { notFound, redirect } from 'next/navigation'
 import { format } from 'date-fns'
 import { getJobById } from '@/lib/db'
-import { verifyShareToken, parseJobDetail } from '@/lib/jobShare'
+import { verifyShareToken, parseJobDetail, sharePath } from '@/lib/jobShare'
+import { resolveJobRedirect } from '@/lib/jobDedupe'
 
 export const dynamic = 'force-dynamic'
 
@@ -25,7 +26,13 @@ export default async function SharedJobPage({ params }: { params: Params }) {
   const { id, token } = await params
   if (!verifyShareToken(id, token)) notFound()
   const job = await getJobById(id)
-  if (!job) notFound()
+  if (!job) {
+    // 重複の統合で削除された求人なら、残した求人の求人票へ案内する（候補者に送ったリンクを生かす）
+    const mergedInto = await resolveJobRedirect(id)
+    const path = mergedInto ? sharePath(mergedInto) : undefined
+    if (path) redirect(path)
+    notFound()
+  }
 
   const open = job.status === '募集中'
   // 見出しと重複する項目（企業名・職種）、社内向けの項目（出典・案件番号）は候補者向けページでは省く

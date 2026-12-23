@@ -1,10 +1,11 @@
 'use client'
 
 import { useState, useEffect, useCallback } from 'react'
-import { Briefcase, Plus, Trash2, Pencil, Share2, Check, RefreshCw, X } from 'lucide-react'
+import { Briefcase, Plus, Trash2, Pencil, Share2, Check, RefreshCw, X, Merge } from 'lucide-react'
 import type { Job, JobSummary } from '@/types'
 import { JOB_STATUS_OPTIONS, JOB_SOURCE_OPTIONS, jobSourceLabel } from '@/lib/constants'
 import { JobFormModal } from '@/components/JobFormModal'
+import { JobDedupeModal } from '@/components/JobDedupeModal'
 import { fetchJobShareLinks, copyToClipboard } from '@/lib/shareClient'
 import { cn } from '@/lib/utils'
 
@@ -27,6 +28,7 @@ export function JobsClient() {
   const [modalJob, setModalJob] = useState<Job | null>(null)
   const [showModal, setShowModal] = useState(false)
   const [sharedId, setSharedId] = useState<string | null>(null)
+  const [showDedupe, setShowDedupe] = useState(false)
   // 全件再取込の進捗・結果
   const [reimport, setReimport] = useState<{
     done: number
@@ -122,6 +124,11 @@ export function JobsClient() {
           <Briefcase size={20} className="text-[#0070D2]" /> 求人マスタ
         </h1>
         <div className="flex items-center gap-2">
+          <button onClick={() => setShowDedupe(true)}
+            title="同じ求人票URLで二重に登録された求人を見つけて1件にまとめます"
+            className="flex items-center gap-1.5 bg-white border border-gray-300 text-gray-700 px-3 py-2 rounded-lg text-sm hover:bg-gray-100">
+            <Merge size={15} /> 重複を整理
+          </button>
           <button onClick={handleReimportAll} disabled={!!reimport && !reimport.results}
             title="元求人票URLのある求人を取り直し、求人詳細・条件を最新の取込内容に更新します"
             className="flex items-center gap-1.5 bg-white border border-gray-300 text-gray-700 px-3 py-2 rounded-lg text-sm hover:bg-gray-100 disabled:opacity-50">
@@ -215,7 +222,11 @@ export function JobsClient() {
         </div>
       )}
 
-      {showModal && <JobFormModal job={modalJob} onClose={() => setShowModal(false)} onSaved={() => fetchJobs()} />}
+      {showModal && (
+        <JobFormModal job={modalJob} onClose={() => setShowModal(false)} onSaved={() => fetchJobs()}
+          onSelectExisting={j => openEdit(j)} selectExistingLabel="この求人を開く" />
+      )}
+      {showDedupe && <JobDedupeModal onClose={() => setShowDedupe(false)} onMerged={() => fetchJobs()} />}
     </div>
   )
 }

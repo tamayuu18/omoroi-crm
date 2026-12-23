@@ -774,7 +774,7 @@ function scrapeJobins(html: string, url: string): JobDraft {
 // ===== ジョビンズ 公開API（URLだけで取込できる本命ルート）=====
 // エンドポイント: https://api.jobins.jp/api/public/jobins-shared-job/view/<uuid>
 // 認証不要のJSON。UUIDは公開求人ページURLの末尾から取得する。
-function extractJobinsId(url: string): string | undefined {
+export function extractJobinsId(url: string): string | undefined {
   const m = url.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i)
   return m ? m[1] : undefined
 }

@@ -166,8 +166,8 @@ export function ProposalSection({
     return true
   }
 
-  // 新規求人を登録して、その場でこの顧客への提案を作成する
-  async function createJobAndPropose(job: Job) {
+  // 新規求人を登録して（または登録済みの求人を選んで）、その場でこの顧客への提案を作成する
+  async function createJobAndPropose(job: Pick<Job, 'id'>) {
     await postProposal(job.id)
     loadJobs()
     onUpdate()
@@ -393,6 +393,8 @@ export function ProposalSection({
           title="新規求人を登録して提案"
           onClose={() => setShowJobForm(false)}
           onSaved={createJobAndPropose}
+          onSelectExisting={createJobAndPropose}
+          selectExistingLabel="この求人を提案する"
         />
       )}
     </div>

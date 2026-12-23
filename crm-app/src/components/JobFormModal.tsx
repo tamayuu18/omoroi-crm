@@ -1,8 +1,8 @@
 'use client'
 
 import { useState, useRef } from 'react'
-import { X, Link2, Loader2, FileText, Upload } from 'lucide-react'
-import type { Job } from '@/types'
+import { X, Link2, Loader2, FileText, Upload, AlertTriangle } from 'lucide-react'
+import type { Job, JobSummary } from '@/types'
 import type { JobDraft } from '@/lib/jobScrape'
 import { JOB_STATUS_OPTIONS, JOB_SOURCE_OPTIONS, jobSourceLabel } from '@/lib/constants'
 import { cn } from '@/lib/utils'
@@ -29,15 +29,22 @@ const emptyForm: FormState = {
   feeRate: '', status: '募集中', detail: '', note: '', source: 'manual', sourceUrl: '',
 }
 
+// 取込時の重複チェックで見つかった登録済み求人（一覧用の項目＋提案件数）
+export type ExistingJob = JobSummary & { proposalCount?: number }
+
 // 求人の新規登録・編集フォーム（求人マスタ／顧客の提案タブで共用）。
 // 保存に成功すると onSaved(job) に作成/更新後の求人を渡す。
+// 同じ求人票URLの求人が既にあるときは、取込・保存の前に一覧を出して「その求人を使う」か「別の求人として続ける」かを選べる。
+// onSelectExisting(job) は「その求人を使う」を押したときに呼ばれる（求人マスタでは編集を開く／提案タブではその求人を提案する）。
 export function JobFormModal({
-  job, title, onClose, onSaved,
+  job, title, onClose, onSaved, onSelectExisting, selectExistingLabel,
 }: {
   job?: Job | null
   title?: string
   onClose: () => void
   onSaved: (job: Job) => void
+  onSelectExisting?: (job: ExistingJob) => void
+  selectExistingLabel?: string
 }) {
   const [form, setForm] = useState<FormState>(
     job
@@ -57,6 +64,12 @@ export function JobFormModal({
   const [pdfBusy, setPdfBusy] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
+  // 重複チェックで見つかった登録済み求人。null なら未確認／該当なし
+  const [dupes, setDupes] = useState<ExistingJob[] | null>(null)
+  // 「別の求人として続ける」を選んだら、以降この画面では重複チェックで止めない
+  const [allowDup, setAllowDup] = useState(false)
+  // 重複チェックで止めた処理（取込／保存）。「別の求人として続ける」で再開する
+  const pendingRef = useRef<(() => void) | null>(null)
 
   const set = (k: keyof FormState, v: string) => setForm(p => ({ ...p, [k]: v }))
 
@@ -106,12 +119,44 @@ export function JobFormModal({
     }
   }
 
-  // URL取得（html未指定）またはHTML貼り付け（html指定）で下書きを取得する
-  async function runScrape(html?: string) {
+  // 同じ求人票URLで登録済みの求人を探す（編集中の求人自身は除く）。確認できなかったときは該当なし扱い
+  async function findExisting(target: string): Promise<ExistingJob[]> {
+    try {
+      const params = new URLSearchParams({ url: target })
+      if (job?.id) params.set('exclude', job.id)
+      const res = await fetch(`/api/jobs/duplicates?${params}`, { cache: 'no-store' })
+      if (!res.ok) return []
+      const d = await res.json()
+      return Array.isArray(d.jobs) ? d.jobs : []
+    } catch {
+      return []
+    }
+  }
+
+  // 重複チェックで止めた処理を「別の求人として」やり直す
+  function continueAsNew() {
+    setAllowDup(true)
+    setDupes(null)
+    const pending = pendingRef.current
+    pendingRef.current = null
+    pending?.()
+  }
+
+  // URL取得（html未指定）またはHTML貼り付け（html指定）で下書きを取得する。
+  // force=true は重複チェックを通した後の再実行
+  async function runScrape(html?: string, force = false) {
     if (!url) { setMsg('先に求人票URLを入力してください'); return }
     setScraping(true)
     setMsg('')
     try {
+      if (!force && !allowDup) {
+        const found = await findExisting(url)
+        if (found.length) {
+          setDupes(found)
+          pendingRef.current = () => runScrape(html, true)
+          return
+        }
+      }
       const res = await fetch('/api/jobs/scrape', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -144,7 +189,8 @@ export function JobFormModal({
     }
   }
 
-  async function handleSave() {
+  // force=true は重複チェックを通した後の再実行（同じURLの求人があっても別の求人として保存する）
+  async function handleSave(force = false) {
     if (!form.company || !form.title) {
       setMsg('企業名と職種は必須です')
       return
@@ -157,6 +203,7 @@ export function JobFormModal({
         area: form.area || null, salary: form.salary || null, employment: form.employment || null,
         feeRate: form.feeRate || null, detail: form.detail || null, note: form.note || null,
         sourceUrl: form.sourceUrl || null,
+        allowDuplicate: force || allowDup,
       }
       const res = await fetch(job ? `/api/jobs/${job.id}` : '/api/jobs', {
         method: job ? 'PATCH' : 'POST',
@@ -165,6 +212,12 @@ export function JobFormModal({
       })
       if (!res.ok) {
         const err = await res.json().catch(() => ({}))
+        // 同じ求人票URLの求人が既にある：一覧を出して「その求人を使う／別の求人として保存」を選んでもらう
+        if (res.status === 409 && Array.isArray(err.duplicates) && err.duplicates.length) {
+          setDupes(err.duplicates)
+          pendingRef.current = () => handleSave(true)
+          return
+        }
         throw new Error(err.error || `保存に失敗しました (${res.status})`)
       }
       const saved: Job = await res.json()
@@ -252,6 +305,52 @@ export function JobFormModal({
             </div>
           </div>
 
+          {/* 同じ求人票URLの求人が既にあるときの選択 */}
+          {dupes && dupes.length > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 space-y-2">
+              <p className="text-sm font-medium text-amber-800 flex items-center gap-1.5">
+                <AlertTriangle size={15} /> この求人票URLの求人は既に登録されています（{dupes.length}件）
+              </p>
+              <p className="text-xs text-amber-700">
+                同じ求人を二重に登録しないよう、登録済みの求人を使うか、別の求人として続けるかを選んでください。
+              </p>
+              <ul className="bg-white border border-amber-100 rounded-md divide-y divide-amber-100">
+                {dupes.map(d => (
+                  <li key={d.id} className="p-2.5 flex items-center gap-3">
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm font-medium text-gray-900 truncate">{d.title}</div>
+                      <div className="text-xs text-gray-600 truncate">{d.company}</div>
+                      <div className="text-[11px] text-gray-400 mt-0.5 flex gap-2 flex-wrap">
+                        <span>{d.status}</span>
+                        {d.source && d.source !== 'manual' && <span>{jobSourceLabel(d.source)}</span>}
+                        {d.area && <span>📍 {d.area.split('\n')[0]}</span>}
+                        {d.salary && <span>💴 {d.salary}</span>}
+                        {typeof d.proposalCount === 'number' && <span>提案 {d.proposalCount}件</span>}
+                        {d.sourceUrl && (
+                          <a href={d.sourceUrl} target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline">求人票</a>
+                        )}
+                      </div>
+                    </div>
+                    {onSelectExisting && (
+                      <button type="button" onClick={() => { onSelectExisting(d); onClose() }}
+                        className="shrink-0 text-xs px-2.5 py-1.5 bg-[#0070D2] text-white rounded-lg hover:bg-[#005fb2]">
+                        {selectExistingLabel ?? 'この求人を使う'}
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              <div className="flex items-center gap-4">
+                <button type="button" onClick={continueAsNew} className="text-xs text-gray-700 hover:underline">
+                  別の求人として続ける（重複を承知で登録）
+                </button>
+                <button type="button" onClick={() => { setDupes(null); pendingRef.current = null }} className="text-xs text-gray-400 hover:underline">
+                  閉じる
+                </button>
+              </div>
+            </div>
+          )}
+
           {msg && <p className="text-xs text-red-600">{msg}</p>}
 
           <div className="grid grid-cols-2 gap-3">
@@ -309,7 +408,7 @@ export function JobFormModal({
 
         <div className="flex justify-end gap-2 border-t px-6 py-4">
           <button onClick={onClose} className="px-4 py-2 text-sm text-gray-600 hover:text-gray-800">キャンセル</button>
-          <button onClick={handleSave} disabled={saving}
+          <button onClick={() => handleSave()} disabled={saving}
             className="px-4 py-2 text-sm bg-[#0070D2] text-white rounded-lg hover:bg-[#005fb2] disabled:opacity-50">
             {saving ? '保存中...' : '保存'}
           </button>
